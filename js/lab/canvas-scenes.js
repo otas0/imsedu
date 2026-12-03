@@ -436,6 +436,10 @@ function sceneConvexLens(items, lang) {
   if (!lens || !obj) return null;
   const screen = one(items, 'screen');
   const rail = one(items, 'opticalRail');
+  const axisY = rail ? rail.y : lens.y;
+  const AXIS_EPS = 14;
+  const onAxis = (it) => Math.abs(it.y - axisY) <= AXIS_EPS;
+  const aligned = onAxis(lens) && onAxis(obj) && (!screen || onAxis(screen));
   const u = Math.max(2, Math.abs(obj.x - lens.x) / PX_PER_CM);
   const f = 12;
   const image = thinLens({ u, f, h: 6 });
@@ -449,31 +453,33 @@ function sceneConvexLens(items, lang) {
     readout: [
       ro('u', '物距 u', `${u.toFixed(1)} cm`),
       ro('f', '焦距 f', `${f} cm`),
-      ...(rail ? [ro('Rail', '光具座', L(lang, '已对齐光轴', 'on optical axis'))] : []),
+      ...(rail ? [ro('Rail', '光具座', aligned
+        ? L(lang, '已对齐光轴', 'on optical axis')
+        : L(lang, '离轴（拖到光具座高度）', 'off-axis — drag to rail height'))] : []),
     ],
     draw(ctx, live) {
-      // Optical axis: prefer the rail when present.
-      const axisY = rail ? rail.y : lens.y;
+      // Optical axis: prefer the rail when present; F marks sit on axisY.
       const axisL = rail ? rail.x - 70 : Math.min(obj.x, lens.x) - 40;
       const axisR = rail ? rail.x + 70 : Math.max(obj.x, lens.x) + 80;
       dashLine(ctx, axisL, axisY, axisR, axisY, MUTED, 1);
-      dashLine(ctx, lens.x - f * PX_PER_CM, lens.y - 8, lens.x - f * PX_PER_CM, lens.y + 8, MUTED, 1);
-      dashLine(ctx, lens.x + f * PX_PER_CM, lens.y - 8, lens.x + f * PX_PER_CM, lens.y + 8, MUTED, 1);
-      label(ctx, 'F', lens.x - f * PX_PER_CM, lens.y + 18, MUTED, 10, 'center');
-      label(ctx, 'F', lens.x + f * PX_PER_CM, lens.y + 18, MUTED, 10, 'center');
+      dashLine(ctx, lens.x - f * PX_PER_CM, axisY - 8, lens.x - f * PX_PER_CM, axisY + 8, MUTED, 1);
+      dashLine(ctx, lens.x + f * PX_PER_CM, axisY - 8, lens.x + f * PX_PER_CM, axisY + 8, MUTED, 1);
+      label(ctx, 'F', lens.x - f * PX_PER_CM, axisY + 18, MUTED, 10, 'center');
+      label(ctx, 'F', lens.x + f * PX_PER_CM, axisY + 18, MUTED, 10, 'center');
       if (Number.isFinite(image.v)) {
         const side = Math.sign(lens.x - obj.x || 1);
         const ix = lens.x + side * image.v * PX_PER_CM;
-        const iy = obj.y - 20 + (image.orient === 'inverted' ? 40 : 0);
+        const iy = axisY - 20 + (image.orient === 'inverted' ? 40 : 0);
         // Parallel ray → through F′
         arrow(ctx, obj.x, obj.y - 20, lens.x, obj.y - 20, RAY, 1.6);
         arrow(ctx, lens.x, obj.y - 20, ix, iy, RAY2, 1.6);
         // Ray through optical center
         arrow(ctx, obj.x, obj.y, lens.x, lens.y, RAY, 1.3);
-        dashLine(ctx, lens.x, lens.y, ix, obj.y + (image.orient === 'inverted' ? 20 : 0), GHOST, 1.2);
+        dashLine(ctx, lens.x, lens.y, ix, axisY + (image.orient === 'inverted' ? 20 : 0), GHOST, 1.2);
         if (live) {
-          label(ctx, `u=${u.toFixed(1)}`, (obj.x + lens.x) / 2, lens.y + 28, MUTED, 10, 'center');
-          label(ctx, `v=${image.v.toFixed(1)}`, (lens.x + ix) / 2, lens.y - 28, MUTED, 10, 'center');
+          label(ctx, `u=${u.toFixed(1)}`, (obj.x + lens.x) / 2, axisY + 28, MUTED, 10, 'center');
+          label(ctx, `v=${image.v.toFixed(1)}`, (lens.x + ix) / 2, axisY - 28, MUTED, 10, 'center');
+          if (!aligned) label(ctx, L(lang, '离轴', 'off-axis'), lens.x, axisY - 40, RAY, 10, 'center');
         }
       }
     },
@@ -575,7 +581,10 @@ function scenePinhole(items, lang) {
 function sceneLever(items, lang) {
   const beam = one(items, 'lever');
   if (!beam) return null;
-  const loads = [...many(items, 'weight'), ...many(items, 'block')];
+  // Prefer loads sitting on / near the beam span (teaches placement).
+  const rawLoads = [...many(items, 'weight'), ...many(items, 'block')];
+  const onBeam = rawLoads.filter((load) => Math.abs(load.x - beam.x) <= 70 && load.y <= beam.y + 28);
+  const loads = onBeam.length ? onBeam : rawLoads;
   if (!loads.length) return null;
   const sorted = [...loads].sort((a, b) => a.x - b.x);
   const left = sorted[0];
@@ -652,8 +661,14 @@ function scenePulley(items, lang) {
 function sceneSpring(items, lang) {
   const scale = one(items, 'springScale');
   if (!scale) return null;
-  const load = one(items, 'weight') || one(items, 'block');
-  const x = load ? Math.max(0.01, Math.abs(load.y - scale.y) / 200) : 0.04;
+  const candidates = [...many(items, 'weight'), ...many(items, 'block')];
+  // Hanging load: prefer vertically aligned under the scale.
+  const hung = candidates
+    .filter((L) => Math.abs(L.x - scale.x) < 40 && L.y > scale.y)
+    .sort((a, b) => a.y - b.y)[0];
+  const load = hung || one(items, 'weight') || one(items, 'block');
+  const hanging = !!(load && Math.abs(load.x - scale.x) < 40 && load.y > scale.y);
+  const x = load && hanging ? Math.max(0.01, Math.abs(load.y - scale.y) / 200) : 0.04;
   const out = hooke({ k: 200, x, xMax: 0.12 });
   return {
     kind: 'spring-scale',
@@ -663,9 +678,12 @@ function sceneSpring(items, lang) {
     readout: [
       ro('x', '形变量 x', `${(x * 100).toFixed(1)} cm`),
       ro('F', '弹力 F=kx', out.F == null ? L(lang, '超出量程', 'off scale') : `${out.F.toFixed(2)} N`),
+      ...(load ? [ro('Hang', '悬挂', hanging
+        ? L(lang, '已竖直悬挂', 'hung vertically')
+        : L(lang, '未对准挂钩', 'not under hook'))] : []),
     ],
     draw(ctx, live) {
-      if (load) {
+      if (load && hanging) {
         dashLine(ctx, scale.x, scale.y + 28, load.x, load.y - 14, SEC, 1.6);
         const fLen = out.F == null ? 50 : Math.min(70, 12 + out.F * 4);
         arrow(ctx, load.x - 24, load.y, load.x - 24, load.y - fLen, RAY, 2);
@@ -673,6 +691,9 @@ function sceneSpring(items, lang) {
           label(ctx, out.F == null ? '—' : `F=${out.F.toFixed(1)} N`, load.x - 28, load.y - fLen - 10, RAY, 11, 'center');
           label(ctx, `x=${(x * 100).toFixed(1)} cm`, (scale.x + load.x) / 2 + 18, (scale.y + load.y) / 2, MUTED, 10);
         }
+      } else if (load && live) {
+        dashLine(ctx, scale.x, scale.y + 28, load.x, load.y - 14, MUTED, 1);
+        label(ctx, L(lang, '拖到正下方', 'drag under hook'), scale.x, scale.y + 44, MUTED, 10, 'center');
       }
     },
   };
@@ -989,14 +1010,19 @@ function sceneStopwatch(items, lang) {
   };
 }
 
+function tipInBeaker(th, beaker) {
+  return !!beaker && Math.abs(th.x - beaker.x) < 28 && th.y > beaker.y - 30 && th.y < beaker.y + 28;
+}
+
 function sceneThermometer(items, lang) {
   const th = one(items, 'thermometer');
   if (!th) return null;
-  // Ambient 20 °C; nearby candle / beaker raise T from teaching contact.
+  // Ambient 20 °C; tip inside beaker bbox or near candle raises T.
   let T = 20;
   const candle = one(items, 'candle');
   const beaker = one(items, 'beaker');
-  if (beaker && Math.hypot(beaker.x - th.x, beaker.y - th.y) < 70) T = 80;
+  const inBeaker = tipInBeaker(th, beaker);
+  if (inBeaker) T = 80;
   else if (candle && Math.hypot(candle.x - th.x, candle.y - th.y) < 90) T = 48;
   if (th.props?.T != null && Number.isFinite(th.props.T)) T = th.props.T;
   const out = thermometerReading({ T, Tmin: -20, Tmax: 100 });
@@ -1008,8 +1034,8 @@ function sceneThermometer(items, lang) {
     readout: [
       ro('T', '温度', `${out.T.toFixed(1)} °C`),
       ro('Reading', '读数', `${out.reading.toFixed(1)} °C`),
-      ro('Probe', '探头', beaker && Math.hypot(beaker.x - th.x, beaker.y - th.y) < 70
-        ? L(lang, '近烧杯', 'near beaker')
+      ro('Probe', '探头', inBeaker
+        ? L(lang, '探头在烧杯内', 'tip in beaker')
         : candle && Math.hypot(candle.x - th.x, candle.y - th.y) < 90
           ? L(lang, '近蜡烛', 'near candle')
           : L(lang, '室温', 'room')),
@@ -1022,7 +1048,11 @@ function sceneThermometer(items, lang) {
 }
 
 function sceneMelting(items, lang) {
-  if (!one(items, 'beaker') || !one(items, 'thermometer')) return null;
+  const beaker = one(items, 'beaker');
+  const th = one(items, 'thermometer');
+  if (!beaker || !th) return null;
+  // Require tip near / in beaker so melting is placement-aware.
+  if (!tipInBeaker(th, beaker) && Math.hypot(beaker.x - th.x, beaker.y - th.y) > 70) return null;
   return {
     kind: 'melting',
     simId: 'melting',
@@ -1032,6 +1062,9 @@ function sceneMelting(items, lang) {
       ro('Process', '过程', L(lang, '晶体熔化平台（温度不变）', 'crystal melting plateau')),
       ro('Note', '说明', L(lang, '加热时固液共存段 T 不变', 'T steady while solid+liquid')),
       ro('T', '平台温度', '0 °C'),
+      ro('Probe', '探头', tipInBeaker(th, beaker)
+        ? L(lang, '探头在烧杯内', 'tip in beaker')
+        : L(lang, '近烧杯', 'near beaker')),
     ],
     draw(ctx, live) {
       const beaker = one(items, 'beaker');
@@ -1064,10 +1097,14 @@ function sceneMelting(items, lang) {
 }
 
 function sceneBoiling(items, lang) {
-  if (!one(items, 'beaker') || !one(items, 'thermometer')) return null;
-  // Prefer melting label when both match the same gear; boiling wins if beaker is lower (heated).
   const beaker = one(items, 'beaker');
-  if (beaker && beaker.y < 200) return null;
+  const th = one(items, 'thermometer');
+  if (!beaker || !th) return null;
+  // Prefer melting when tip is in beaker without a nearby candle; boiling when heated lower or candle present.
+  const candle = one(items, 'candle');
+  const heated = (beaker.y >= 200) || (candle && Math.hypot(candle.x - beaker.x, candle.y - beaker.y) < 100);
+  if (!heated) return null;
+  if (!tipInBeaker(th, beaker) && Math.hypot(beaker.x - th.x, beaker.y - th.y) > 70) return null;
   return {
     kind: 'boiling',
     simId: 'boiling',
@@ -1160,6 +1197,7 @@ function sceneCircuit(items, lang) {
   const ammeter = one(items, 'ammeter');
   const voltmeter = one(items, 'voltmeter');
   const wires = many(items, 'wire');
+  const Vnear = voltmeter && Math.hypot(voltmeter.x - lamp.x, voltmeter.y - lamp.y) < 90;
   // Ohm teaching: E ≈ 3 V; lamp ~5 Ω; rheostat R from position along the branch.
   const Elamp = 5;
   let Rextra = 0;
@@ -1186,15 +1224,26 @@ function sceneCircuit(items, lang) {
       ro('V_lamp', '灯两端电压', `${Vlamp.toFixed(2)} V`),
       ...(R ? [ro('R', '外电阻 R', `${Rextra.toFixed(1)} Ω`), ro('V_R', '电阻电压', `${VR.toFixed(2)} V`)] : []),
       ...(ammeter ? [ro('Ammeter', '电流表', `${I.toFixed(2)} A`)] : []),
-      ...(voltmeter ? [ro('Voltmeter', '电压表（灯）', `${Vlamp.toFixed(2)} V`)] : []),
+      ...(voltmeter ? [ro('Voltmeter', '电压表（灯）', Vnear
+        ? `${Vlamp.toFixed(2)} V`
+        : L(lang, '未并联到灯', 'not across lamp'))] : []),
+      ...(sw && far ? [ro('Switch', '开关', L(lang, '离支路过远', 'too far from branch'))] : []),
     ],
     draw(ctx, live) {
-      const nodes = [cell];
-      if (sw) nodes.push(sw);
-      if (R) nodes.push(R);
-      if (ammeter) nodes.push(ammeter);
-      nodes.push(lamp);
-      for (const w of wires.slice(0, 3)) nodes.push(w);
+      // Order series nodes left→right around the cell–lamp centroid for a cleaner loop.
+      const series = [cell, sw, R, ammeter, lamp].filter(Boolean);
+      const cx = series.reduce((s, n) => s + n.x, 0) / series.length;
+      const cy = series.reduce((s, n) => s + n.y, 0) / series.length;
+      series.sort((a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx));
+      // Prefer starting at the cell.
+      const start = series.findIndex((n) => n === cell);
+      const nodes = start > 0
+        ? [...series.slice(start), ...series.slice(0, start)]
+        : series;
+      for (const w of wires.slice(0, 3)) {
+        // Attach spare wire glyphs near the nearest node (visual only).
+        if (!nodes.includes(w)) nodes.push(w);
+      }
       ctx.save();
       ctx.strokeStyle = open ? MUTED : '#1e6b3a';
       ctx.lineWidth = open ? 1.6 : 2.4;
@@ -1209,8 +1258,12 @@ function sceneCircuit(items, lang) {
       if (!open) arrow(ctx, cell.x + 8, cell.y - 16, cell.x + 40, cell.y - 16, RAY, 1.6);
       if (ammeter) label(ctx, `${I.toFixed(2)} A`, ammeter.x, ammeter.y - 22, SEC, 11, 'center');
       if (voltmeter) {
-        dashLine(ctx, voltmeter.x, voltmeter.y, lamp.x, lamp.y, MUTED, 1.2);
-        label(ctx, `${Vlamp.toFixed(2)} V`, voltmeter.x, voltmeter.y - 22, RAY2, 11, 'center');
+        dashLine(ctx, voltmeter.x, voltmeter.y, lamp.x, lamp.y, Vnear ? SEC : MUTED, 1.2);
+        label(ctx, Vnear ? `${Vlamp.toFixed(2)} V` : L(lang, '未并联', 'not parallel'), voltmeter.x, voltmeter.y - 22, Vnear ? RAY2 : MUTED, 11, 'center');
+      }
+      if (sw && far && live) {
+        dashLine(ctx, sw.x, sw.y, midX, midY, MUTED, 1);
+        label(ctx, L(lang, '靠近支路', 'near branch'), sw.x, sw.y - 18, MUTED, 10, 'center');
       }
       if (live) {
         label(ctx, open ? L(lang, '断路', 'open') : `I=${I.toFixed(2)} A · V=${Vlamp.toFixed(2)} V`, (cell.x + lamp.x) / 2, Math.min(cell.y, lamp.y) - 28, open ? MUTED : '#1e6b3a', 11, 'center');

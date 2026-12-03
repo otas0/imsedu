@@ -6,7 +6,7 @@
 
 import {
   EQUIPMENT, EQUIPMENT_GROUPS, equipmentByGroup, drawEquipment, hitEquipment,
-  BENCH, INK, MUTED, SEC, PAPER,
+  equipHalfExtents, BENCH, INK, MUTED, SEC, PAPER,
 } from './equipment.js?v=__BUILD__';
 import {
   detectAssembly,
@@ -166,18 +166,66 @@ export function restoreFreeLab(state) {
   }
 }
 
-export function placeEquipAt(state, equip, x, y) {
+export function placeEquipAt(state, equip, x, y, stage) {
   pushHistory(state);
   const id = uid();
   const placed = { id, equip, x, y };
   if (equip === 'switch') placed.props = { closed: true };
   if (equip === 'stopwatch') placed.props = { t: 0 };
   state.items.push(placed);
-  snapItem(state, placed);
+  snapItem(state, placed, stage);
+  clampItem(placed, stage?.w || state.stageW, stage?.h || state.stageH);
   state.guides = null;
   state.selectedId = id;
   state.probes = null;
   return id;
+}
+
+/** Recipe-aware spawn for double-click tray drops (avoids stacking at one point). */
+export function smartSpawnPoint(state, equip, w, h) {
+  const stage = canvasStageRect(w, h);
+  const cx = stage.x0 + stage.sw * 0.5;
+  const cy = stage.y0 + stage.sh * 0.48;
+  const recipes = {
+    opticalRail: { x: cx, y: stage.y0 + stage.sh * 0.70 },
+    candle: { x: stage.x0 + stage.sw * 0.28, y: cy },
+    convexLens: { x: cx, y: cy },
+    concaveLens: { x: cx, y: cy },
+    screen: { x: stage.x0 + stage.sw * 0.72, y: cy },
+    planeMirror: { x: cx, y: cy },
+    glassPlate: { x: cx, y: cy },
+    pinholeCard: { x: cx, y: cy },
+    cell: { x: stage.x0 + stage.sw * 0.26, y: cy },
+    switch: { x: stage.x0 + stage.sw * 0.40, y: cy },
+    lamp: { x: stage.x0 + stage.sw * 0.54, y: cy },
+    ammeter: { x: stage.x0 + stage.sw * 0.68, y: cy },
+    voltmeter: { x: stage.x0 + stage.sw * 0.54, y: cy - 48 },
+    resistor: { x: stage.x0 + stage.sw * 0.40, y: cy + 40 },
+    rheostat: { x: stage.x0 + stage.sw * 0.40, y: cy + 40 },
+    wire: { x: stage.x0 + stage.sw * 0.40, y: cy + 56 },
+    beaker: { x: cx - 30, y: cy },
+    thermometer: { x: cx + 10, y: cy - 10 },
+    cylinder: { x: cx + 40, y: cy },
+    overflowCan: { x: cx - 20, y: cy },
+    lever: { x: cx, y: cy + 20 },
+    weight: { x: cx - 40, y: cy - 10 },
+    block: { x: cx - 36, y: cy - 8 },
+    springScale: { x: cx, y: cy - 20 },
+    pulley: { x: cx, y: cy - 30 },
+    surface: { x: cx, y: cy + 36 },
+    ruler: { x: cx, y: cy + 50 },
+    barMagnet: { x: cx, y: cy },
+    balance: { x: cx, y: cy },
+    stopwatch: { x: stage.x0 + stage.sw * 0.82, y: stage.y0 + 40 },
+  };
+  let { x, y } = recipes[equip] || { x: cx, y: cy };
+  // Fan out when the preferred seat is occupied.
+  const occupied = (px, py) => state.items.some((it) => Math.hypot(it.x - px, it.y - py) < 30);
+  for (let tries = 0; tries < 14 && occupied(x, y); tries += 1) {
+    x += 26 + (tries % 3) * 4;
+    y += (tries % 2 === 0 ? 14 : -10);
+  }
+  return { x, y };
 }
 
 export function cycleFocus(state, dir = 1) {
@@ -193,13 +241,17 @@ export function duplicateSelected(state) {
   if (!it) return false;
   pushHistory(state);
   const id = uid();
-  state.items.push({
+  const copy = {
     id,
     equip: it.equip,
-    x: it.x + 24,
-    y: it.y + 16,
+    x: it.x + 28,
+    y: it.y + 18,
     props: it.props ? { ...it.props } : undefined,
-  });
+  };
+  state.items.push(copy);
+  snapItem(state, copy, { w: state.stageW, h: state.stageH });
+  clampItem(copy, state.stageW, state.stageH);
+  state.guides = null;
   state.selectedId = id;
   return true;
 }
@@ -211,7 +263,8 @@ export function nudgeSelected(state, dx, dy) {
   if (!state.drag) pushHistory(state);
   it.x += dx;
   it.y += dy;
-  snapItem(state, it);
+  snapItem(state, it, { w: state.stageW, h: state.stageH });
+  clampItem(it, state.stageW, state.stageH);
   state.guides = null;
   return true;
 }
@@ -223,26 +276,94 @@ function syncFocusFromSelection(state) {
 }
 
 const SNAP_PX = 10;
+const RAIL_SLOT = 24;
+const GRID = 12;
 
-/** Soft snap to peers / optical rail while dragging a placed piece. */
-function snapItem(state, it) {
+function clampItem(it, w, h) {
+  if (!w || !h) return;
+  const { hw, hh } = equipHalfExtents(it.equip);
+  const stage = canvasStageRect(w, h);
+  it.x = Math.max(stage.x0 + hw, Math.min(stage.x0 + stage.sw - hw, it.x));
+  it.y = Math.max(stage.y0 + hh, Math.min(stage.y0 + stage.sh - hh, it.y));
+}
+
+/** Soft snap to peers / optical rail / light grid while dragging. */
+function snapItem(state, it, stage) {
   const guides = [];
+  let snappedY = false;
+  let snappedX = false;
   const rail = state.items.find((e) => e.equip === 'opticalRail' && e.id !== it.id);
-  if (rail && Math.abs(it.y - rail.y) <= SNAP_PX + 4) {
+  const tags = EQUIPMENT[it.equip]?.tags || [];
+  const onOptics = tags.includes('optics') || tags.includes('lens') || tags.includes('mirror')
+    || tags.includes('light') || tags.includes('object') || it.equip === 'candle'
+    || it.equip === 'screen' || it.equip === 'pinholeCard';
+  if (rail && onOptics && Math.abs(it.y - rail.y) <= SNAP_PX + 8) {
     it.y = rail.y;
+    snappedY = true;
+    guides.push({ kind: 'h', y: rail.y });
+    const rel = it.x - rail.x;
+    if (Math.abs(rel) <= 72) {
+      const slot = Math.round(rel / RAIL_SLOT) * RAIL_SLOT;
+      if (Math.abs(rel - slot) <= SNAP_PX + 6) {
+        it.x = rail.x + slot;
+        snappedX = true;
+        guides.push({ kind: 'v', x: it.x });
+      }
+    }
+  } else if (rail && Math.abs(it.y - rail.y) <= SNAP_PX + 4) {
+    it.y = rail.y;
+    snappedY = true;
     guides.push({ kind: 'h', y: rail.y });
   }
+
+  // Nearest-peer wins (avoids last-match jitter).
+  let bestY = null;
+  let bestYd = SNAP_PX + 1;
+  let bestX = null;
+  let bestXd = SNAP_PX + 1;
   for (const other of state.items) {
     if (other.id === it.id) continue;
-    if (Math.abs(it.y - other.y) <= SNAP_PX) {
-      it.y = other.y;
-      guides.push({ kind: 'h', y: other.y });
+    const dy = Math.abs(it.y - other.y);
+    if (!snappedY && dy <= SNAP_PX && dy < bestYd) {
+      bestYd = dy;
+      bestY = other.y;
     }
-    if (Math.abs(it.x - other.x) <= SNAP_PX) {
-      it.x = other.x;
-      guides.push({ kind: 'v', x: other.x });
+    const dx = Math.abs(it.x - other.x);
+    if (!snappedX && dx <= SNAP_PX && dx < bestXd) {
+      bestXd = dx;
+      bestX = other.x;
     }
   }
+  if (bestY != null) {
+    it.y = bestY;
+    snappedY = true;
+    guides.push({ kind: 'h', y: bestY });
+  }
+  if (bestX != null) {
+    it.x = bestX;
+    snappedX = true;
+    guides.push({ kind: 'v', x: bestX });
+  }
+
+  // Soft grid align when not already peer/rail locked on that axis.
+  if (!snappedX) {
+    const gx = Math.round(it.x / GRID) * GRID;
+    if (Math.abs(it.x - gx) <= 4) {
+      it.x = gx;
+      guides.push({ kind: 'v', x: gx });
+    }
+  }
+  if (!snappedY) {
+    const gy = Math.round(it.y / GRID) * GRID;
+    if (Math.abs(it.y - gy) <= 4) {
+      it.y = gy;
+      guides.push({ kind: 'h', y: gy });
+    }
+  }
+
+  const w = stage?.w || state.stageW;
+  const h = stage?.h || state.stageH;
+  if (w && h) clampItem(it, w, h);
   state.guides = guides.length ? guides : null;
 }
 
@@ -530,10 +651,12 @@ function drawStatusBar(ctx, w, h, state, lang) {
 }
 
 export function drawFreeLab(ctx, w, h, state, lang) {
+  state.stageW = w;
+  state.stageH = h;
   ctx.fillStyle = BENCH;
   ctx.fillRect(0, 0, w, h);
 
-  // Soft alignment grid on the work area (not decorative physics).
+  // Soft alignment grid on the work area (matches SNAP GRID = 12 visual rhythm).
   ctx.save();
   ctx.strokeStyle = 'rgba(94,88,78,0.08)';
   ctx.lineWidth = 1;
@@ -551,8 +674,8 @@ export function drawFreeLab(ctx, w, h, state, lang) {
   }
   ctx.restore();
 
-  // Bench table.
-  ctx.fillStyle = '#f7f1e6';
+  // Bench table (matches BENCH paper tone).
+  ctx.fillStyle = BENCH;
   ctx.strokeStyle = INK;
   ctx.lineWidth = 1.4;
   ctx.beginPath();
@@ -617,6 +740,30 @@ export function drawFreeLab(ctx, w, h, state, lang) {
     }
   }
 
+  // Soft overlap rings when centers crowd (UX only — no repulsion).
+  for (let i = 0; i < state.items.length; i += 1) {
+    for (let j = i + 1; j < state.items.length; j += 1) {
+      const a = state.items[i];
+      const b = state.items[j];
+      const da = equipHalfExtents(a.equip);
+      const db = equipHalfExtents(b.equip);
+      const thresh = Math.min(da.hw + db.hw, da.hh + db.hh) * 0.35;
+      if (Math.hypot(a.x - b.x, a.y - b.y) < Math.max(16, thresh)) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(196,73,29,0.35)';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.arc(a.x, a.y, 14, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, 14, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
   for (const it of state.items) {
     if (it.id === state.selectedId) drawSelectionHalo(ctx, it, state);
     const inFocus = !focusUsed.size || focusUsed.has(it.id) || state.scene?.kind !== 'mixed';
@@ -629,6 +776,16 @@ export function drawFreeLab(ctx, w, h, state, lang) {
       opts.closed = it.props?.closed !== false && !!state.scene?.switchClosed;
       if (it.props?.closed === false) opts.closed = false;
       else if (it.props?.closed === true) opts.closed = true;
+    }
+    if (it.equip === 'stopwatch' && it.props?.t != null) opts.t = it.props.t;
+    if (it.equip === 'thermometer') {
+      let T = 20;
+      const beaker = state.items.find((e) => e.equip === 'beaker');
+      const candle = state.items.find((e) => e.equip === 'candle');
+      if (beaker && Math.abs(it.x - beaker.x) < 28 && it.y > beaker.y - 30 && it.y < beaker.y + 28) T = 80;
+      else if (candle && Math.hypot(candle.x - it.x, candle.y - it.y) < 90) T = 48;
+      if (it.props?.T != null && Number.isFinite(it.props.T)) T = it.props.T;
+      opts.T = T;
     }
     drawEquipment(ctx, it.equip, it.x, it.y, opts);
     if (it.id === state.selectedId) {
@@ -652,8 +809,8 @@ export function drawFreeLab(ctx, w, h, state, lang) {
   ctx.fillText(
     L(
       lang,
-      '双击工具投放 · Tab 切换组 · ⌘Z/⇧⌘Z 撤销重做 · 单击开关/秒表',
-      'Double-click tray to place · Tab cycles groups · ⌘Z/⇧⌘Z undo/redo · click switch/watch',
+      '双击智能摆放 · 拖近光具座对齐 · Tab 切换组 · ⌘Z 撤销',
+      'Double-click smart place · snap to rail · Tab groups · ⌘Z undo',
     ),
     TOOLBAR_W + 16,
     40,
@@ -772,11 +929,10 @@ export function freeLabPointer(ev, state, w, h) {
             const now = Date.now();
             const last = state.lastToolbarTap;
             if (last && last.equip === row.equip && now - last.t < 400) {
-              // Double-click tray row → drop on bench center.
+              // Double-click tray row → recipe-aware seat (not a single pile).
               state.lastToolbarTap = null;
-              const cx = TOOLBAR_W + Math.max(80, (w - TOOLBAR_W) / 2);
-              const cy = Math.max(100, (h - 60) / 2);
-              placeEquipAt(state, row.equip, cx, cy);
+              const seat = smartSpawnPoint(state, row.equip, w, h);
+              placeEquipAt(state, row.equip, seat.x, seat.y, { w, h });
               return { consumed: true, changed: true };
             }
             state.lastToolbarTap = { equip: row.equip, t: now };
@@ -846,7 +1002,7 @@ export function freeLabPointer(ev, state, w, h) {
       if (it && state.drag.moved) {
         it.x = x;
         it.y = y;
-        snapItem(state, it);
+        snapItem(state, it, { w, h });
       }
     }
     return { consumed: true, changed: true };
@@ -869,7 +1025,8 @@ export function freeLabPointer(ev, state, w, h) {
         if (drag.equip === 'switch') placed.props = { closed: true };
         if (drag.equip === 'stopwatch') placed.props = { t: 0 };
         state.items.push(placed);
-        snapItem(state, placed);
+        snapItem(state, placed, { w, h });
+        clampItem(placed, w, h);
         state.guides = null;
         state.selectedId = id;
         state.probes = null;
@@ -896,7 +1053,8 @@ export function freeLabPointer(ev, state, w, h) {
         } else {
           it.x = x;
           it.y = y;
-          snapItem(state, it);
+          snapItem(state, it, { w, h });
+          clampItem(it, w, h);
           state.guides = null;
           syncFocusFromSelection(state);
         }

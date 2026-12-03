@@ -683,6 +683,38 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
   assert(restoreFreeLab(loaded) && loaded.items[0]?.equip === 'ruler', 'canvas bench persists to localStorage');
   assert(appJs.includes('persistFreeLab') && appJs.includes('restoreFreeLab'), 'app persists canvas bench');
   assert(appJs.includes('canvasRedo') || i18nJs.includes('canvasRedo'), 'redo i18n present');
+  const { smartSpawnPoint } = await import('../js/lab/free-lab.js');
+  const { hitEquipment, equipHalfExtents } = await import('../js/lab/equipment.js');
+  const empty = createFreeLabState();
+  const seatRail = smartSpawnPoint(empty, 'opticalRail', 640, 400);
+  const seatCandle = smartSpawnPoint(empty, 'candle', 640, 400);
+  assert(Math.abs(seatRail.y - seatCandle.y) > 20, 'smart spawn puts rail below optics axis');
+  placeEquipAt(empty, 'opticalRail', seatRail.x, seatRail.y, { w: 640, h: 400 });
+  placeEquipAt(empty, 'candle', seatCandle.x, seatCandle.y, { w: 640, h: 400 });
+  assert(empty.items.length === 2, 'smart double-place fills bench without collapsing');
+  assert(empty.items.every((it) => it.x > 156 && it.y > 40), 'placed gear stays on stage');
+  // Rail Y snap for optics near the bench.
+  free.items = [
+    { id: 'rail', equip: 'opticalRail', x: 360, y: 240 },
+    { id: 'lens', equip: 'convexLens', x: 368, y: 248 },
+  ];
+  free.stageW = 640;
+  free.stageH = 400;
+  free.selectedId = 'lens';
+  free.history = [];
+  freeLabKey({ key: 'ArrowUp', shiftKey: false, metaKey: false, ctrlKey: false }, free);
+  const lens = free.items.find((e) => e.equip === 'convexLens');
+  assert(lens && Math.abs(lens.y - 240) <= 1, 'optics snap to optical-rail height');
+  assert(hitEquipment('opticalRail', 360, 240, 420, 240), 'elongated rail uses AABB hit at the end');
+  assert(!hitEquipment('opticalRail', 360, 240, 420, 280), 'rail AABB rejects far vertical miss');
+  assert(equipHalfExtents('opticalRail').hw >= 70, 'rail half-extents cover bench length');
+  free.items = [
+    { id: 'rail', equip: 'opticalRail', x: 360, y: 260 },
+    { id: 'c', equip: 'candle', x: 260, y: 180 },
+    { id: 'l', equip: 'convexLens', x: 360, y: 180 },
+  ];
+  const offAxis = inferScene(free.items, 'zh');
+  assert(offAxis?.kind === 'convex-lens' && offAxis.readout.some((r) => /离轴|off-axis/i.test(`${r.zh}${r.en}${r.value}`)), 'convex lens reports off-axis when not on rail');
 }
 assert(appJs.includes("parts[0] === 'lab'") && appJs.includes('enterFreeLab'), 'app wires #/lab free canvas');
 assert(appJs.includes('enterPlacement') && appJs.includes("=== 'setup'") && appJs.includes('inPlacementMode'), 'app wires separate placement mode');

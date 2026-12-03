@@ -1,0 +1,1066 @@
+/**
+ * On-canvas physics scenes for the junior equipment bench.
+ * Positions of placed gear drive public teaching relations (optics first).
+ */
+
+import {
+  reflectionLaw, snell, planeMirrorImage, thinLens, lensScreen, pinholeImage,
+} from '../physics/optics.js?v=__BUILD__';
+import { lever, pulley } from '../physics/machines.js?v=__BUILD__';
+import { hooke, friction as frictionLaw } from '../physics/mech.js?v=__BUILD__';
+import {
+  densityLab, solidPressure, hydrostatics, archimedes, floatState, weighingBuoyancy,
+} from '../physics/fluids.js?v=__BUILD__';
+import { barMagnet } from '../physics/em.js?v=__BUILD__';
+import {
+  rulerReading, stopwatchReading, balanceReading, thermometerReading,
+} from '../physics/measure.js?v=__BUILD__';
+import {
+  EQUIPMENT, drawEquipment, INK, MUTED, SEC,
+} from './equipment.js?v=__BUILD__';
+import { GUIDED_LAYOUTS } from './guided-layouts.js?v=__BUILD__';
+
+const RAY = '#c4491d';
+const RAY2 = '#1d4e89';
+const GHOST = '#5b8ec9';
+const PX_PER_CM = 6;
+const N_GLASS = 1.5;
+
+function L(lang, zh, en) {
+  return lang === 'en' ? en : zh;
+}
+
+function ro(en, zh, value) {
+  return { en, zh, value };
+}
+
+function one(items, equip) {
+  return items.find((it) => it.equip === equip) || null;
+}
+
+function many(items, equip) {
+  return items.filter((it) => it.equip === equip);
+}
+
+function countEquip(items) {
+  const have = {};
+  for (const it of items) have[it.equip] = (have[it.equip] || 0) + 1;
+  return have;
+}
+
+function hasNeed(have, need) {
+  return Object.keys(need).every((k) => (have[k] || 0) >= need[k]);
+}
+
+/** Loose canvas recipes (priority by score). */
+export const CANVAS_RECIPES = [
+  { simId: 'circuit', title: { zh: '电路', en: 'Circuit' }, need: { cell: 1, lamp: 1 }, score: 8 },
+  { simId: 'convex-lens', title: { zh: '凸透镜成像', en: 'Convex-lens imaging' }, need: { candle: 1, convexLens: 1 }, score: 7 },
+  { simId: 'vision', title: { zh: '近视与远视', en: 'Vision' }, need: { candle: 1, concaveLens: 1 }, score: 6 },
+  { simId: 'pinhole', title: { zh: '小孔成像', en: 'Pinhole imaging' }, need: { candle: 1, pinholeCard: 1 }, score: 6 },
+  { simId: 'plane-mirror', title: { zh: '平面镜成像', en: 'Plane-mirror imaging' }, need: { candle: 1, planeMirror: 1 }, score: 6 },
+  { simId: 'plane-mirror', title: { zh: '平面镜成像', en: 'Plane-mirror imaging' }, need: { candle: 2, glassPlate: 1 }, score: 7 },
+  { simId: 'refraction', title: { zh: '光的折射', en: 'Refraction' }, need: { candle: 1, glassPlate: 1 }, score: 5 },
+  { simId: 'reflection', title: { zh: '光的反射', en: 'Reflection' }, need: { candle: 1, planeMirror: 1 }, score: 4 },
+  { simId: 'reflection', title: { zh: '光的反射', en: 'Reflection' }, need: { planeMirror: 1 }, score: 2 },
+  { simId: 'refraction', title: { zh: '光的折射', en: 'Refraction' }, need: { glassPlate: 1 }, score: 2 },
+  { simId: 'lever', title: { zh: '杠杆', en: 'Lever' }, need: { lever: 1, weight: 1 }, score: 5 },
+  { simId: 'lever', title: { zh: '杠杆', en: 'Lever' }, need: { lever: 1, block: 1 }, score: 5 },
+  { simId: 'pulley', title: { zh: '滑轮组', en: 'Pulley' }, need: { pulley: 1, weight: 1 }, score: 4 },
+  { simId: 'spring-scale', title: { zh: '弹簧测力计', en: 'Spring scale' }, need: { springScale: 1 }, score: 3 },
+  { simId: 'friction', title: { zh: '摩擦力', en: 'Friction' }, need: { block: 1, springScale: 1, surface: 1 }, score: 5 },
+
+
+  { simId: 'density-lab', title: { zh: '测密度', en: 'Density lab' }, need: { cylinder: 1, block: 1 }, score: 4 },
+  { simId: 'archimedes', title: { zh: '阿基米德原理', en: 'Archimedes' }, need: { overflowCan: 1, block: 1 }, score: 4 },
+  { simId: 'float-sink', title: { zh: '漂浮与下沉', en: 'Float and sink' }, need: { beaker: 1, block: 1 }, score: 4 },
+  { simId: 'buoyancy-weigh', title: { zh: '浸没称重', en: 'Weigh under liquid' }, need: { springScale: 1, beaker: 1, block: 1 }, score: 5 },
+  { simId: 'solid-pressure', title: { zh: '固体压强', en: 'Solid pressure' }, need: { block: 1, surface: 1 }, score: 3 },
+  { simId: 'liquid-pressure', title: { zh: '液体压强', en: 'Liquid pressure' }, need: { beaker: 1 }, score: 2 },
+  { simId: 'atmosphere', title: { zh: '大气压', en: 'Atmosphere' }, need: { beaker: 1, cylinder: 1 }, score: 3 },
+  { simId: 'balance', title: { zh: '天平', en: 'Balance' }, need: { balance: 1 }, score: 3 },
+  { simId: 'ruler', title: { zh: '刻度尺', en: 'Ruler' }, need: { ruler: 1 }, score: 2 },
+  { simId: 'stopwatch', title: { zh: '秒表', en: 'Stopwatch' }, need: { stopwatch: 1 }, score: 2 },
+  { simId: 'thermometer', title: { zh: '温度计', en: 'Thermometer' }, need: { thermometer: 1 }, score: 2 },
+  { simId: 'melting', title: { zh: '熔化', en: 'Melting' }, need: { beaker: 1, thermometer: 1 }, score: 3 },
+  { simId: 'boiling', title: { zh: '沸腾', en: 'Boiling' }, need: { beaker: 1, thermometer: 1 }, score: 3 },
+  { simId: 'bar-magnet', title: { zh: '条形磁铁', en: 'Bar magnet' }, need: { barMagnet: 1 }, score: 2 },
+  { simId: 'sound-wave', title: { zh: '音叉', en: 'Tuning fork' }, need: { block: 1 }, score: 1 },
+];
+
+export function detectAssembly(items) {
+  const have = countEquip(items);
+  let best = null;
+  for (const recipe of CANVAS_RECIPES) {
+    if (!hasNeed(have, recipe.need)) continue;
+    if (!best || recipe.score > best.score) {
+      best = { simId: recipe.simId, title: recipe.title, score: recipe.score };
+    }
+  }
+  for (const layout of Object.values(GUIDED_LAYOUTS)) {
+    const need = {};
+    for (const id of layout.tray) need[id] = (need[id] || 0) + 1;
+    if (!hasNeed(have, need)) continue;
+    const score = Object.values(need).reduce((a, b) => a + b, 0) + 0.25;
+    if (!best || score > best.score) best = { simId: layout.simId, title: layout.title, score };
+  }
+  return best;
+}
+
+function arrow(ctx, x1, y1, x2, y2, color, width = 2) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len;
+  const uy = dy / len;
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = width;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+  const ah = 8;
+  ctx.beginPath();
+  ctx.moveTo(x2, y2);
+  ctx.lineTo(x2 - ux * ah - uy * 4, y2 - uy * ah + ux * 4);
+  ctx.lineTo(x2 - ux * ah + uy * 4, y2 - uy * ah - ux * 4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function dashLine(ctx, x1, y1, x2, y2, color, width = 1.2) {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.setLineDash([5, 4]);
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function label(ctx, text, x, y, color = MUTED, size = 11, align = 'left') {
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.font = `${size}px "IBM Plex Sans", "Source Han Sans SC", sans-serif`;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x, y);
+  ctx.restore();
+}
+
+function angleArc(ctx, cx, cy, fromAng, toAng, r, color) {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, fromAng, toAng, fromAng > toAng);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** Reflect direction across a vertical mirror (normal along ±x). */
+function reflectVertical(dx, dy) {
+  return { dx: -dx, dy };
+}
+
+/**
+ * Build reflection scene: incident + reflected rays, θi = θr from the normal.
+ * Source = candle, or a synthetic aim point left of a lone mirror.
+ */
+function sceneReflection(items, lang, probes) {
+  const mirror = one(items, 'planeMirror');
+  if (!mirror) return null;
+  const candle = one(items, 'candle');
+  const src = candle || (probes?.aim
+    ? { x: probes.aim.x, y: probes.aim.y, synthetic: true }
+    : {
+      x: mirror.x - 110,
+      y: mirror.y - 36,
+      synthetic: true,
+    });
+  const mx = mirror.x;
+  const hy = Math.max(mirror.y - 28, Math.min(mirror.y + 28, src.y));
+  const hx = mx;
+  // Angle from the +x normal (mirror faces left if source is left).
+  const faceLeft = src.x <= mx;
+  const nx = faceLeft ? -1 : 1;
+  const approachX = faceLeft ? (mx - src.x) : (src.x - mx);
+  const approachY = hy - src.y;
+  const thetaDeg = Math.abs(Math.atan2(approachY, Math.max(8, approachX)) * 180 / Math.PI);
+  const law = reflectionLaw({ theta: Math.min(80, thetaDeg) });
+  // Reflected: for vertical mirror, rx = -incoming_x component in lab frame.
+  const rayLen = 120;
+  const incLabX = hx - src.x;
+  const incLabY = hy - src.y;
+  const rLabX = -incLabX;
+  const rLabY = incLabY;
+  const rLen = Math.hypot(rLabX, rLabY) || 1;
+  const rex = hx + (rLabX / rLen) * rayLen;
+  const rey = hy + (rLabY / rLen) * rayLen;
+  const nLen = 50;
+  const nnx = hx + nx * nLen;
+  const nny = hy;
+
+  return {
+    kind: 'reflection',
+    simId: 'reflection',
+    title: { zh: '光的反射', en: 'Reflection' },
+    score: candle ? 5 : 2,
+    src,
+    mirror,
+    hit: { x: hx, y: hy },
+    law,
+    draw(ctx, live) {
+      dashLine(ctx, hx, hy - nLen, hx, hy + nLen, MUTED, 1); // mirror tangent hint
+      dashLine(ctx, hx, hy, nnx, nny, MUTED, 1.2);
+      label(ctx, L(lang, '法线', 'normal'), nnx + nx * 4, nny - 10, MUTED, 10);
+      arrow(ctx, src.x, src.y, hx, hy, RAY, 2.4);
+      arrow(ctx, hx, hy, rex, rey, RAY2, 2.4);
+      if (src.synthetic) {
+        ctx.save();
+        ctx.fillStyle = RAY;
+        ctx.beginPath();
+        ctx.arc(src.x, src.y, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        label(ctx, L(lang, '入射点（可拖）', 'aim (drag)'), src.x, src.y - 14, RAY, 10, 'center');
+      }
+      if (live) {
+        angleArc(ctx, hx, hy, -Math.PI / 2, -Math.PI / 2 + (faceLeft ? 1 : -1) * (law.theta * Math.PI / 180), 28, RAY);
+        label(ctx, `θᵢ=${law.theta.toFixed(0)}°`, hx - nx * 36, hy - 22, RAY, 11, 'center');
+        label(ctx, `θᵣ=${law.thetaR.toFixed(0)}°`, hx + nx * 36, hy - 22, RAY2, 11, 'center');
+        label(ctx, 'θᵢ = θᵣ', hx, hy + 40, SEC, 12, 'center');
+      }
+    },
+
+    readout: [
+      ro('θᵢ (from normal)', '入射角 θᵢ', `${law.theta.toFixed(1)}°`),
+      ro('θᵣ (from normal)', '反射角 θᵣ', `${law.thetaR.toFixed(1)}°`),
+      ro('Law', '定律', L(lang, '反射角等于入射角（从法线量）', 'θᵣ = θᵢ from the normal')),
+    ],
+    probes: src.synthetic ? { aim: { x: src.x, y: src.y } } : null,
+  };
+}
+
+/**
+ * Refraction through a vertical glass slab (glassPlate).
+ * Candle (or synthetic aim) → air→glass→air with Snell; TIR if applicable.
+ */
+function sceneRefraction(items, lang, probes) {
+  const glass = one(items, 'glassPlate');
+  if (!glass) return null;
+  // Prefer refraction when not a dual-candle imaging setup.
+  const candles = many(items, 'candle');
+  if (candles.length >= 2) return null;
+  const candle = candles[0];
+  const src = candle || (probes?.aim
+    ? { x: probes.aim.x, y: probes.aim.y, synthetic: true }
+    : {
+      x: glass.x - 100,
+      y: glass.y - 30,
+      synthetic: true,
+    });
+  const slabHalf = 10;
+  const left = glass.x - slabHalf;
+  const right = glass.x + slabHalf;
+  const faceLeft = src.x <= glass.x;
+  const enterX = faceLeft ? left : right;
+  const exitX = faceLeft ? right : left;
+  const hy = Math.max(glass.y - 30, Math.min(glass.y + 30, src.y));
+  const dx = enterX - src.x;
+  const dy = hy - src.y;
+  const approachX = Math.abs(dx);
+  const theta1 = Math.min(80, Math.abs(Math.atan2(dy, Math.max(8, approachX)) * 180 / Math.PI));
+  const into = snell({ theta: theta1, n1: 1, n2: N_GLASS });
+  let tir = false;
+  let theta2 = into.theta2;
+  let exit = null;
+  let pathInside = null;
+  if (into.tir || theta2 == null) {
+    tir = true;
+  } else {
+    // Inside slab: ray continues with angle theta2 from normal.
+    const signY = Math.sign(dy) || 1;
+    const t2 = (theta2 * Math.PI) / 180;
+    const across = (exitX - enterX);
+    const runY = Math.tan(t2) * Math.abs(across) * signY;
+    const midY = hy + runY;
+    pathInside = { x1: enterX, y1: hy, x2: exitX, y2: midY };
+    const out = snell({ theta: theta2, n1: N_GLASS, n2: 1 });
+    if (out.tir || out.theta2 == null) {
+      tir = true;
+    } else {
+      const tOut = (out.theta2 * Math.PI) / 180;
+      const outLen = 110;
+      const outX = exitX + (faceLeft ? 1 : -1) * Math.cos(tOut) * outLen;
+      const outY = midY + Math.sin(tOut) * outLen * signY;
+      exit = { x: outX, y: outY, theta: out.theta2, y0: midY };
+    }
+  }
+
+  return {
+    kind: 'refraction',
+    simId: 'refraction',
+    title: { zh: '光的折射', en: 'Refraction' },
+    score: candle ? 5 : 2,
+    src,
+    glass,
+    into,
+    tir,
+    draw(ctx, live) {
+      // Slab faces
+      ctx.save();
+      ctx.strokeStyle = SEC;
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(left, glass.y - 40);
+      ctx.lineTo(left, glass.y + 40);
+      ctx.moveTo(right, glass.y - 40);
+      ctx.lineTo(right, glass.y + 40);
+      ctx.stroke();
+      ctx.restore();
+      dashLine(ctx, enterX - 40, hy, enterX + 40, hy, MUTED, 1); // rough normal
+      arrow(ctx, src.x, src.y, enterX, hy, RAY, 2.4);
+      if (src.synthetic) {
+        ctx.save();
+        ctx.fillStyle = RAY;
+        ctx.beginPath();
+        ctx.arc(src.x, src.y, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      if (tir) {
+        // Reflect inside at first face (show bounce).
+        const bounce = reflectVertical(enterX - src.x, hy - src.y);
+        const bl = Math.hypot(bounce.dx, bounce.dy) || 1;
+        arrow(ctx, enterX, hy, enterX + (bounce.dx / bl) * 90, hy + (bounce.dy / bl) * 90, '#a33', 2.2);
+        label(ctx, L(lang, '全反射', 'TIR'), enterX + 8, hy - 16, '#a33', 11);
+      } else if (pathInside && exit) {
+        ctx.save();
+        ctx.strokeStyle = '#2a6a4b';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(pathInside.x1, pathInside.y1);
+        ctx.lineTo(pathInside.x2, pathInside.y2);
+        ctx.stroke();
+        ctx.restore();
+        arrow(ctx, pathInside.x2, pathInside.y2, exit.x, exit.y, RAY2, 2.4);
+        if (live) {
+          label(ctx, `θ₁=${theta1.toFixed(0)}°`, enterX - 28, hy - 18, RAY, 11, 'center');
+          label(ctx, `θ₂=${into.theta2.toFixed(0)}°`, (enterX + exitX) / 2, (hy + pathInside.y2) / 2 - 12, '#2a6a4b', 11, 'center');
+          label(ctx, `θ₃=${exit.theta.toFixed(0)}°`, exit.x, exit.y - 12, RAY2, 11, 'center');
+        }
+      }
+    },
+    readout: tir
+      ? [
+        ro('θ₁', '入射角 θ₁', `${theta1.toFixed(1)}°`),
+        ro('n₂', '玻璃 n', String(N_GLASS)),
+        ro('Result', '结果', L(lang, '全反射（无折射出射）', 'Total internal reflection')),
+      ]
+      : [
+        ro('θ₁ (air)', '空气中入射角 θ₁', `${theta1.toFixed(1)}°`),
+        ro('θ₂ (glass)', '玻璃中折射角 θ₂', `${(into.theta2 ?? 0).toFixed(1)}°`),
+        ro('n₁ sinθ₁', 'n₁ sinθ₁', (Math.sin((theta1 * Math.PI) / 180)).toFixed(3)),
+        ro('n₂ sinθ₂', 'n₂ sinθ₂', (N_GLASS * Math.sin(((into.theta2 ?? 0) * Math.PI) / 180)).toFixed(3)),
+        ro('Law', '定律', L(lang, '斯涅尔定律 n₁sinθ₁ = n₂sinθ₂', 'Snell: n₁sinθ₁ = n₂sinθ₂')),
+      ],
+    probes: src.synthetic ? { aim: { x: src.x, y: src.y } } : null,
+  };
+}
+
+function scenePlaneMirror(items, lang) {
+  const mirror = one(items, 'planeMirror') || one(items, 'glassPlate');
+  const candles = many(items, 'candle');
+  if (!mirror || candles.length < 1) return null;
+  // Dual candle + glass → imaging; single candle + planeMirror → imaging + note.
+  // If single candle + glassPlate only, refraction wins (handled earlier).
+  if (mirror.equip === 'glassPlate' && candles.length < 2) return null;
+  const obj = candles.reduce((a, b) => (
+    Math.abs(a.x - mirror.x) >= Math.abs(b.x - mirror.x) ? a : b
+  ));
+  const dPx = Math.abs(obj.x - mirror.x);
+  const dCm = Math.max(0.5, dPx / PX_PER_CM);
+  const phys = planeMirrorImage({ d: dCm, h: 8 });
+  const gx = 2 * mirror.x - obj.x;
+  const gy = obj.y;
+  const match = candles.find((c) => c.id !== obj.id);
+  return {
+    kind: 'plane-mirror',
+    simId: 'plane-mirror',
+    title: { zh: '平面镜成像', en: 'Plane-mirror imaging' },
+    score: 6,
+    ghost: { equip: 'candle', x: gx, y: gy, virtual: true },
+    draw(ctx, live) {
+      dashLine(ctx, obj.x, obj.y, gx, gy, MUTED, 1);
+      dashLine(ctx, mirror.x, mirror.y - 50, mirror.x, mirror.y + 50, INK, 1.5);
+      if (live) {
+        // Two construction rays: horizontal to mirror + through tip.
+        arrow(ctx, obj.x, obj.y - 22, mirror.x, obj.y - 22, RAY, 1.8);
+        dashLine(ctx, mirror.x, obj.y - 22, gx, gy - 22, GHOST, 1.5);
+        arrow(ctx, obj.x, obj.y, mirror.x, mirror.y, RAY2, 1.6);
+        dashLine(ctx, mirror.x, mirror.y, gx, gy, GHOST, 1.4);
+        label(ctx, L(lang, '虚像', 'virtual image'), gx, gy + 40, GHOST, 11, 'center');
+      }
+      if (match) {
+        const err = Math.hypot(match.x - gx, match.y - gy);
+        label(
+          ctx,
+          err < 24 ? L(lang, '像侧蜡烛已对准', 'match candle aligned') : L(lang, '像侧蜡烛未对准虚像', 'match candle off image'),
+          match.x,
+          match.y + 42,
+          err < 24 ? '#1e6b3a' : '#a33',
+          10,
+          'center',
+        );
+      }
+    },
+    readout: [
+      ro('Object distance d', '物距 d', `${dCm.toFixed(1)} cm`),
+      ro('Image distance', '像距', `${phys.imageD.toFixed(1)} cm`),
+      ro('Image', '像', L(lang, '虚像 · 正立 · 等大 · 左右相反', 'virtual, erect, same size, laterally reversed')),
+    ],
+  };
+}
+
+function sceneConvexLens(items, lang) {
+  const lens = one(items, 'convexLens');
+  const obj = one(items, 'candle');
+  if (!lens || !obj) return null;
+  const screen = one(items, 'screen');
+  const u = Math.max(2, Math.abs(obj.x - lens.x) / PX_PER_CM);
+  const f = 12;
+  const image = thinLens({ u, f, h: 6 });
+  const screenPos = screen ? Math.abs(screen.x - lens.x) / PX_PER_CM : Math.abs(image.v) || u;
+  const screenInfo = lensScreen({ aperture: 3, screen: screenPos }, image);
+  const scene = {
+    kind: 'convex-lens',
+    simId: 'convex-lens',
+    title: { zh: '凸透镜成像', en: 'Convex-lens imaging' },
+    score: 7,
+    readout: [
+      ro('u', '物距 u', `${u.toFixed(1)} cm`),
+      ro('f', '焦距 f', `${f} cm`),
+    ],
+    draw(ctx, live) {
+      // Focal marks
+      dashLine(ctx, lens.x - f * PX_PER_CM, lens.y - 8, lens.x - f * PX_PER_CM, lens.y + 8, MUTED, 1);
+      dashLine(ctx, lens.x + f * PX_PER_CM, lens.y - 8, lens.x + f * PX_PER_CM, lens.y + 8, MUTED, 1);
+      label(ctx, 'F', lens.x - f * PX_PER_CM, lens.y + 18, MUTED, 10, 'center');
+      label(ctx, 'F', lens.x + f * PX_PER_CM, lens.y + 18, MUTED, 10, 'center');
+      if (live && Number.isFinite(image.v)) {
+        const side = Math.sign(lens.x - obj.x || 1);
+        const ix = lens.x + side * image.v * PX_PER_CM;
+        arrow(ctx, obj.x, obj.y - 20, lens.x, obj.y - 20, RAY, 1.6);
+        arrow(ctx, lens.x, obj.y - 20, ix, obj.y - 20 + (image.orient === 'inverted' ? 40 : 0), RAY2, 1.6);
+      }
+    },
+  };
+  if (Number.isFinite(image.v)) {
+    const side = Math.sign(lens.x - obj.x || 1);
+    scene.ghost = {
+      equip: 'candle',
+      x: lens.x + side * image.v * PX_PER_CM,
+      y: obj.y,
+      inverted: image.orient === 'inverted',
+      virtual: image.kind === 'virtual',
+    };
+    scene.readout.push(
+      ro('v', '像距 v', `${image.v.toFixed(1)} cm`),
+      ro('m', '放大率 m', image.m.toFixed(2)),
+      ro('Image', '像', L(
+        lang,
+        `${image.kind === 'real' ? '实像' : '虚像'} · ${image.orient === 'inverted' ? '倒立' : '正立'} · ${image.size === 'magnified' ? '放大' : image.size === 'diminished' ? '缩小' : '等大'}`,
+        `${image.kind}, ${image.orient}, ${image.size}`,
+      )),
+    );
+    if (screen) {
+      scene.readout.push(ro('Screen', '光屏', screenInfo.aligned
+        ? L(lang, '对准清晰实像', 'sharp real image')
+        : L(lang, `失焦（模糊约 ${screenInfo.blurCm?.toFixed?.(1) ?? '—'} cm）`, `defocused (~${screenInfo.blurCm?.toFixed?.(1) ?? '—'} cm)`)));
+    }
+  } else {
+    scene.readout.push(ro('v', '像距 v', '∞'));
+  }
+  return scene;
+}
+
+function sceneConcaveLens(items, lang) {
+  const lens = one(items, 'concaveLens');
+  const obj = one(items, 'candle');
+  if (!lens || !obj) return null;
+  const u = Math.max(2, Math.abs(obj.x - lens.x) / PX_PER_CM);
+  // Diverging lens: school real-is-positive with f < 0 → 1/v = 1/f − 1/u.
+  const f = -12;
+  const denom = 1 / f - 1 / u;
+  const v = 1 / denom;
+  const m = -v / u;
+  const gx = lens.x - Math.sign(lens.x - obj.x || 1) * Math.abs(v) * PX_PER_CM;
+  return {
+    kind: 'vision',
+    simId: 'vision',
+    title: { zh: '凹透镜（发散）', en: 'Concave lens' },
+    score: 6,
+    ghost: { equip: 'candle', x: gx, y: obj.y, virtual: true },
+    readout: [
+      ro('u', '物距 u', `${u.toFixed(1)} cm`),
+      ro('f', '焦距 f', `${f} cm`),
+      ro('v', '像距 v', `${v.toFixed(1)} cm`),
+      ro('Image', '像', L(lang, '虚像 · 正立 · 缩小', 'virtual, erect, diminished')),
+      ro('m', '放大率 m', m.toFixed(2)),
+    ],
+    draw(ctx, live) {
+      if (live) {
+        arrow(ctx, obj.x, obj.y - 18, lens.x, obj.y - 18, RAY, 1.6);
+        dashLine(ctx, lens.x, obj.y - 18, gx, obj.y - 18, GHOST, 1.5);
+      }
+    },
+  };
+}
+
+function scenePinhole(items, lang) {
+  const hole = one(items, 'pinholeCard');
+  const obj = one(items, 'candle');
+  if (!hole || !obj) return null;
+  const screen = one(items, 'screen');
+  const u = Math.max(1, Math.abs(obj.x - hole.x) / PX_PER_CM);
+  const v = screen ? Math.max(1, Math.abs(screen.x - hole.x) / PX_PER_CM) : u;
+  const img = pinholeImage({ u, v, d: 0.4, H: 8 });
+  return {
+    kind: 'pinhole',
+    simId: 'pinhole',
+    title: { zh: '小孔成像', en: 'Pinhole imaging' },
+    score: 6,
+    ghost: screen
+      ? { equip: 'candle', x: screen.x, y: obj.y + 24, inverted: true, virtual: false }
+      : null,
+    readout: [
+      ro('u', '物距', `${u.toFixed(1)} cm`),
+      ro('v', '像距', `${v.toFixed(1)} cm`),
+      ro('|m|', '|m|≈v/u', (v / u).toFixed(2)),
+      ro('Image', '像', L(lang, '倒立实像', 'inverted real')),
+      ro('Spot', '光斑尺度', `${img.spot.toFixed(2)} cm`),
+    ],
+    draw(ctx, live) {
+      if (live && screen) {
+        arrow(ctx, obj.x, obj.y - 20, hole.x, hole.y, RAY, 1.5);
+        arrow(ctx, hole.x, hole.y, screen.x, screen.y + 20, RAY2, 1.5);
+      }
+    },
+  };
+}
+
+function sceneLever(items, lang) {
+  const beam = one(items, 'lever');
+  if (!beam) return null;
+  const loads = [...many(items, 'weight'), ...many(items, 'block')];
+  if (!loads.length) return null;
+  const sorted = [...loads].sort((a, b) => a.x - b.x);
+  const left = sorted[0];
+  const right = sorted[sorted.length - 1] || left;
+  const L1 = Math.max(0.05, Math.abs(left.x - beam.x) / (PX_PER_CM * 10));
+  const L2 = Math.max(0.05, Math.abs(right.x - beam.x) / (PX_PER_CM * 10));
+  const F1 = left.equip === 'block' ? 5 : 4;
+  const F2 = sorted.length > 1 ? (right.equip === 'block' ? 5 : 6) : F1;
+  const out = lever({ F1, L1, F2, L2 });
+  const tip = out.tau > 0 ? 'ccw' : 'cw';
+  return {
+    kind: 'lever',
+    simId: 'lever',
+    title: { zh: '杠杆', en: 'Lever' },
+    score: 5,
+    readout: [
+      ro('F₁L₁', '动力矩', `${out.tau1.toFixed(2)} N·m`),
+      ro('F₂L₂', '阻力矩', `${out.tau2.toFixed(2)} N·m`),
+      ro('Balance', '平衡', out.balanced
+        ? L(lang, '力矩平衡', 'moments balance')
+        : L(lang, tip === 'cw' ? '顺时针倾' : '逆时针倾', tip === 'cw' ? 'tips CW' : 'tips CCW')),
+    ],
+  };
+}
+
+function scenePulley(items, lang) {
+  const pulleys = many(items, 'pulley');
+  const load = one(items, 'weight');
+  if (!pulleys.length || !load) return null;
+  const n = Math.min(4, pulleys.length + 1);
+  const out = pulley({ n, G: 12, Gp: 2, s: 0.5 });
+  return {
+    kind: 'pulley',
+    simId: 'pulley',
+    title: { zh: '滑轮组', en: 'Pulley' },
+    score: 4,
+    readout: [
+      ro('n', '绳子段数 n', String(out.n)),
+      ro('F', '拉力 F', `${out.F.toFixed(2)} N`),
+      ro('η', '理想效率', out.eta == null ? '—' : `${(out.eta * 100).toFixed(0)}%`),
+    ],
+  };
+}
+
+function sceneSpring(items, lang) {
+  const scale = one(items, 'springScale');
+  if (!scale) return null;
+  const load = one(items, 'weight') || one(items, 'block');
+  const x = load ? Math.max(0.01, Math.abs(load.y - scale.y) / 200) : 0.04;
+  const out = hooke({ k: 200, x, xMax: 0.12 });
+  return {
+    kind: 'spring-scale',
+    simId: 'spring-scale',
+    title: { zh: '弹簧测力计', en: 'Spring scale' },
+    score: 3,
+    readout: [
+      ro('x', '形变量 x', `${(x * 100).toFixed(1)} cm`),
+      ro('F', '弹力 F=kx', out.F == null ? L(lang, '超出量程', 'off scale') : `${out.F.toFixed(2)} N`),
+    ],
+  };
+}
+
+function sceneFriction(items, lang) {
+  const block = one(items, 'block');
+  const scale = one(items, 'springScale');
+  if (!block || !scale) return null;
+  // With a surface pad, this is clearly friction; without it, prefer spring-scale
+  // unless the pad is absent but the block sits near the scale horizontally.
+  const pad = one(items, 'surface');
+  if (!pad && Math.abs(block.y - scale.y) > 40) return null;
+  const mu = pad ? 0.4 : 0.25;
+  const out = frictionLaw({ muS: mu, muK: mu * 0.8, m: 1, F: 3, g: 10 }, 0);
+  return {
+    kind: 'friction',
+    simId: 'friction',
+    title: { zh: '摩擦力', en: 'Friction' },
+    score: pad ? 5 : 4,
+    readout: [
+      ro('μₛ / μₖ', '静/动摩擦因数', `${mu} / ${(mu * 0.8).toFixed(2)}`),
+      ro('f', '摩擦力', `${Math.abs(out.friction).toFixed(2)} N`),
+      ro('Regime', '状态', out.regime === 'static' ? L(lang, '静止', 'static') : L(lang, '滑动', 'kinetic')),
+    ],
+  };
+}
+
+function sceneDensity(items, lang) {
+  const cyl = one(items, 'cylinder');
+  const sample = one(items, 'block');
+  if (!cyl || !sample) return null;
+  const out = densityLab({ rho: 2700, V: 20, V1: 40 });
+  return {
+    kind: 'density-lab',
+    simId: 'density-lab',
+    title: { zh: '测密度', en: 'Density lab' },
+    score: 4,
+    readout: [
+      ro('m', '质量 m', `${out.m.toFixed(1)} g`),
+      ro('V', '体积 V', `${out.V.toFixed(1)} cm³`),
+      ro('ρ', '密度 ρ', `${out.rho.toFixed(0)} kg/m³`),
+    ],
+  };
+}
+
+function sceneArchimedes(items, lang) {
+  const can = one(items, 'overflowCan');
+  const block = one(items, 'block');
+  if (!can || !block) return null;
+  const catchCyl = one(items, 'cylinder');
+  const out = archimedes({ V: 4e-5, rho: 1000, g: 9.8, frac: 1 });
+  return {
+    kind: 'archimedes',
+    simId: 'archimedes',
+    title: { zh: '阿基米德原理', en: 'Archimedes' },
+    score: 4,
+    readout: [
+      ro('V_displaced', '排开液体体积', `${(out.Vdisp * 1e6).toFixed(1)} cm³`),
+      ro('F_buoyant', '浮力', `${out.Fb.toFixed(3)} N`),
+      ro('Catch', '接杯', catchCyl ? L(lang, '已放置', 'placed') : L(lang, '未放置', 'missing')),
+    ],
+  };
+}
+
+function sceneFloat(items, lang) {
+  const beaker = one(items, 'beaker');
+  const block = one(items, 'block');
+  if (!beaker || !block) return null;
+  const rhoO = block.y > beaker.y - 10 ? 800 : 1200;
+  const out = floatState({ mode: 'solid', V: 0.001, rhoO, rhoL: 1000, g: 9.8 });
+  const zhState = { floating: '漂浮', suspended: '悬浮', sunk: '下沉' };
+  return {
+    kind: 'float-sink',
+    simId: 'float-sink',
+    title: { zh: '漂浮与下沉', en: 'Float and sink' },
+    score: 4,
+    readout: [
+      ro('State', '状态', L(lang, zhState[out.state] || out.state, out.state)),
+      ro('ρ_obj / ρ_fluid', '密度比', (rhoO / 1000).toFixed(2)),
+      ro('Fraction in', '浸入比例', out.fraction.toFixed(2)),
+    ],
+  };
+}
+
+function sceneBuoyWeigh(items, lang) {
+  const scale = one(items, 'springScale');
+  const beaker = one(items, 'beaker');
+  const block = one(items, 'block');
+  if (!scale || !beaker || !block) return null;
+  const out = weighingBuoyancy({ V: 5e-5, rhoL: 1000, rhoO: 2000, g: 9.8 });
+  return {
+    kind: 'buoyancy-weigh',
+    simId: 'buoyancy-weigh',
+    title: { zh: '浸没称重', en: 'Weigh under liquid' },
+    score: 5,
+    readout: [
+      ro('G', '重力 G', `${out.G.toFixed(2)} N`),
+      ro('F_b', '浮力', `${out.Fb.toFixed(2)} N`),
+      ro('Reading', '示数 T', `${out.T.toFixed(2)} N`),
+    ],
+  };
+}
+
+function sceneSolidPressure(items, lang) {
+  const block = one(items, 'block');
+  const pad = one(items, 'surface');
+  if (!block || !pad) return null;
+  const out = solidPressure({ F: 20, A: 0.002 });
+  return {
+    kind: 'solid-pressure',
+    simId: 'solid-pressure',
+    title: { zh: '固体压强', en: 'Solid pressure' },
+    score: 3,
+    readout: [
+      ro('F', '压力 F', '20 N'),
+      ro('A', '受力面积 A', '0.002 m²'),
+      ro('p=F/A', '压强 p', `${(out.p ?? 10000).toFixed?.(0) ?? '—'} Pa`),
+    ],
+  };
+}
+
+function sceneLiquidPressure(items, lang) {
+  const beaker = one(items, 'beaker');
+  if (!beaker) return null;
+  // Thermometer in the beaker → melting/boiling teaching scene instead.
+  if (one(items, 'thermometer')) return null;
+  if (one(items, 'block') || one(items, 'cylinder') || one(items, 'overflowCan')) return null;
+  const out = hydrostatics({ rho: 1000, g: 9.8, h: 0.2, p0: 1e5 });
+  return {
+    kind: 'liquid-pressure',
+    simId: 'liquid-pressure',
+    title: { zh: '液体压强', en: 'Liquid pressure' },
+    score: 2,
+    readout: [
+      ro('h', '深度 h', '0.20 m'),
+      ro('p', '压强 p=ρgh', `${out.pGauge.toFixed(0)} Pa`),
+    ],
+  };
+}
+
+function sceneAtmosphere(items, lang) {
+  if (!one(items, 'beaker') || !one(items, 'cylinder')) return null;
+  return {
+    kind: 'atmosphere',
+    simId: 'atmosphere',
+    title: { zh: '大气压', en: 'Atmosphere' },
+    score: 3,
+    readout: [
+      ro('p₀', '大气压', '1.013×10⁵ Pa'),
+      ro('Torricelli', '托里拆利', L(lang, '约 76 cm 水银柱', '~76 cm Hg')),
+    ],
+  };
+}
+
+function sceneBalance(items, lang) {
+  const bal = one(items, 'balance');
+  if (!bal) return null;
+  const sample = one(items, 'block');
+  const wt = one(items, 'weight');
+  const object = 50;
+  const weights = wt ? 48 : 0;
+  const rider = wt ? 2 : 0;
+  const out = balanceReading({ object: sample ? object : 0, weights, rider });
+  return {
+    kind: 'balance',
+    simId: 'balance',
+    title: { zh: '天平', en: 'Balance' },
+    score: 3,
+    readout: [
+      ro('Object', '物体', `${out.object.toFixed(1)} g`),
+      ro('Reading', '砝码+游码', `${out.reading.toFixed(1)} g`),
+      ro('Balance', '平衡', out.balanced ? L(lang, '平衡', 'balanced') : L(lang, '不平衡', 'unbalanced')),
+    ],
+  };
+}
+
+function sceneRuler(items, lang) {
+  const ruler = one(items, 'ruler');
+  if (!ruler) return null;
+  const obj = one(items, 'block');
+  const trueCm = obj ? Math.abs(obj.x - ruler.x) / PX_PER_CM : 5.42;
+  const out = rulerReading({ trueCm, division: 0.1 });
+  return {
+    kind: 'ruler',
+    simId: 'ruler',
+    title: { zh: '刻度尺', en: 'Ruler' },
+    score: 2,
+    readout: [
+      ro('True', '真实长度', `${out.trueCm.toFixed(2)} cm`),
+      ro('Reading', '读数', `${out.reading.toFixed(2)} cm`),
+    ],
+  };
+}
+
+function sceneStopwatch(items, lang) {
+  const watch = one(items, 'stopwatch');
+  if (!watch) return null;
+  const out = stopwatchReading({ t: 12.36 });
+  return {
+    kind: 'stopwatch',
+    simId: 'stopwatch',
+    title: { zh: '秒表', en: 'Stopwatch' },
+    score: 2,
+    readout: [
+      ro('t', '时间', `${out.t.toFixed(2)} s`),
+      ro('Reading', '读数', `${out.reading.toFixed(2)} s`),
+    ],
+  };
+}
+
+function sceneThermometer(items, lang) {
+  const th = one(items, 'thermometer');
+  if (!th) return null;
+  const out = thermometerReading({ T: 36.5, Tmin: -20, Tmax: 100 });
+  return {
+    kind: 'thermometer',
+    simId: 'thermometer',
+    title: { zh: '温度计', en: 'Thermometer' },
+    score: 2,
+    readout: [
+      ro('T', '温度', `${out.T.toFixed(1)} °C`),
+      ro('Reading', '读数', `${out.reading.toFixed(1)} °C`),
+    ],
+  };
+}
+
+function sceneMelting(items, lang) {
+  if (!one(items, 'beaker') || !one(items, 'thermometer')) return null;
+  return {
+    kind: 'melting',
+    simId: 'melting',
+    title: { zh: '熔化', en: 'Melting' },
+    score: 3,
+    readout: [
+      ro('Process', '过程', L(lang, '晶体熔化平台（温度不变）', 'crystal melting plateau')),
+      ro('Note', '说明', L(lang, '加热时固液共存段 T 不变', 'T steady while solid+liquid')),
+    ],
+  };
+}
+
+function sceneBoiling(items, lang) {
+  if (!one(items, 'beaker') || !one(items, 'thermometer')) return null;
+  // Prefer melting label when both match the same gear; boiling wins if beaker is lower (heated).
+  const beaker = one(items, 'beaker');
+  if (beaker && beaker.y < 200) return null;
+  return {
+    kind: 'boiling',
+    simId: 'boiling',
+    title: { zh: '沸腾', en: 'Boiling' },
+    score: 3,
+    readout: [
+      ro('Process', '过程', L(lang, '沸腾时温度保持在沸点', 'T holds at boiling point')),
+      ro('Note', '说明', L(lang, '继续吸热，温度不变', 'heat in, T unchanged')),
+    ],
+  };
+}
+
+function sceneMagnet(items, lang) {
+  const mag = one(items, 'barMagnet');
+  if (!mag) return null;
+  const out = barMagnet({ strength: 1, flip: false });
+  return {
+    kind: 'bar-magnet',
+    simId: 'bar-magnet',
+    title: { zh: '条形磁铁', en: 'Bar magnet' },
+    score: 2,
+    readout: [
+      ro('Poles', '磁极', `N=${out.north} · S=${out.south}`),
+      ro('Field', '磁场', L(lang, '外部从 N 到 S', 'outside N→S')),
+    ],
+    draw(ctx) {
+      label(ctx, 'N', mag.x - 22, mag.y - 28, RAY, 12, 'center');
+      label(ctx, 'S', mag.x + 22, mag.y - 28, RAY2, 12, 'center');
+    },
+  };
+}
+
+function sceneCircuit(items, lang) {
+  const cell = one(items, 'cell');
+  const lamp = one(items, 'lamp');
+  if (!cell || !lamp) return null;
+  const sw = one(items, 'switch');
+  const open = sw && Math.hypot(sw.x - cell.x, sw.y - cell.y) > 220;
+  const I = open ? 0 : 3 / (0.5 + 10);
+  return {
+    kind: 'circuit',
+    simId: 'circuit',
+    title: { zh: '电路', en: 'Circuit' },
+    score: 8,
+    readout: [
+      ro('Path', '通路', open ? L(lang, '断路', 'open') : L(lang, '通路', 'closed')),
+      ro('Lamp', '灯', open ? L(lang, '灭', 'off') : L(lang, '亮', 'on')),
+      ro('I', '电流（示意）', `${I.toFixed(2)} A`),
+    ],
+    draw(ctx, live) {
+      if (!live) return;
+      ctx.save();
+      ctx.strokeStyle = open ? MUTED : '#1e6b3a';
+      ctx.lineWidth = 2;
+      ctx.setLineDash(open ? [4, 4] : []);
+      ctx.beginPath();
+      ctx.moveTo(cell.x, cell.y);
+      if (sw) ctx.lineTo(sw.x, sw.y);
+      ctx.lineTo(lamp.x, lamp.y);
+      ctx.stroke();
+      ctx.restore();
+    },
+  };
+}
+
+function sceneSound(items, lang) {
+  // Only a lone block (or block + wire) — never steal lever / fluids / measure.
+  const block = one(items, 'block');
+  if (!block || items.length !== 1) return null;
+  return {
+    kind: 'sound-wave',
+    simId: 'sound-wave',
+    title: { zh: '声音', en: 'Sound' },
+    score: 1,
+    readout: [
+      ro('Note', '说明', L(lang, '振动发声（示意）', 'vibration makes sound')),
+    ],
+  };
+}
+
+/**
+ * Infer the best on-canvas scene. Optics reflection/refraction are preferred
+ * when their gear is present with clear priority rules.
+ */
+export function inferScene(items, lang = 'zh', probes = null) {
+  const candles = many(items, 'candle');
+  const plane = one(items, 'planeMirror');
+  const glass = one(items, 'glassPlate');
+
+  // --- Optics priority ---
+  // 1) Dual-candle + glass → imaging (textbook).
+  if (glass && candles.length >= 2) {
+    return scenePlaneMirror(items, lang);
+  }
+  // 2) Candle + plane mirror → imaging (with reflection construction when live).
+  if (plane && candles.length >= 1) {
+    const imaging = scenePlaneMirror(items, lang);
+    const refl = sceneReflection(items, lang, probes);
+    if (imaging && refl) {
+      return {
+        ...imaging,
+        kind: 'plane-mirror',
+        reflection: refl,
+        draw(ctx, live) {
+          imaging.draw?.(ctx, live);
+          // Always draw reflection rays for candle→mirror (complete reflection).
+          refl.draw?.(ctx, true);
+        },
+        readout: [...imaging.readout, ...refl.readout],
+      };
+    }
+    return imaging || refl;
+  }
+  // 3) Candle + glass plate → refraction (not imaging).
+  if (glass && candles.length === 1) {
+    return sceneRefraction(items, lang, probes);
+  }
+  // 4) Lone mirror / glass with synthetic aim → pure reflection / refraction.
+  if (plane && candles.length === 0) return sceneReflection(items, lang, probes);
+  if (glass && candles.length === 0) return sceneRefraction(items, lang, probes);
+
+  // Lenses / pinhole
+  if (one(items, 'convexLens') && candles.length) return sceneConvexLens(items, lang);
+  if (one(items, 'concaveLens') && candles.length) return sceneConcaveLens(items, lang);
+  if (one(items, 'pinholeCard') && candles.length) return scenePinhole(items, lang);
+
+  // Circuits / machines / fluids / measure / em
+  const chain = [
+    sceneCircuit,
+    sceneLever,
+    scenePulley,
+    sceneBuoyWeigh,
+    sceneFriction,
+    sceneSpring,
+    sceneDensity,
+    sceneArchimedes,
+    sceneFloat,
+    sceneSolidPressure,
+    sceneAtmosphere,
+    sceneMelting,
+    sceneBoiling,
+    sceneLiquidPressure,
+    sceneBalance,
+    sceneThermometer,
+    sceneRuler,
+    sceneStopwatch,
+    sceneMagnet,
+    sceneSound,
+  ];
+  for (const fn of chain) {
+    const s = fn(items, lang);
+    if (s) return s;
+  }
+  return null;
+}
+
+export function drawGhost(ctx, ghost, lang) {
+  if (!ghost) return;
+  ctx.save();
+  ctx.globalAlpha = 0.42;
+  if (ghost.inverted) {
+    ctx.translate(ghost.x, ghost.y);
+    ctx.scale(1, -1);
+    drawEquipment(ctx, ghost.equip, 0, 0, { lit: false });
+  } else {
+    drawEquipment(ctx, ghost.equip, ghost.x, ghost.y, { lit: false });
+  }
+  ctx.restore();
+  ctx.save();
+  ctx.strokeStyle = GHOST;
+  ctx.setLineDash([4, 3]);
+  ctx.lineWidth = 1.4;
+  const def = EQUIPMENT[ghost.equip];
+  const hw = Math.max(14, (def?.w || 36) * 0.5);
+  const hh = Math.max(14, (def?.h || 36) * 0.5);
+  ctx.strokeRect(ghost.x - hw, ghost.y - hh, hw * 2, hh * 2);
+  ctx.setLineDash([]);
+  ctx.fillStyle = GHOST;
+  ctx.font = '11px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(
+    ghost.virtual === false ? L(lang, '实像', 'real image') : L(lang, '虚像', 'virtual image'),
+    ghost.x,
+    ghost.y + hh + 14,
+  );
+  ctx.restore();
+}
+
+export function drawSceneOverlay(ctx, scene, live, lang) {
+  if (!scene) return;
+  if (scene.ghost) drawGhost(ctx, scene.ghost, lang);
+  scene.draw?.(ctx, live, lang);
+}
+
+/** Hit-test synthetic aim probe for reflection/refraction. */
+export function hitAimProbe(scene, x, y) {
+  const aim = scene?.probes?.aim || (scene?.src?.synthetic ? scene.src : null);
+  if (!aim) return null;
+  if (Math.hypot(x - aim.x, y - aim.y) <= 14) return aim;
+  return null;
+}

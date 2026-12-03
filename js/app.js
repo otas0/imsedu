@@ -521,7 +521,8 @@ function paintFreeLabReadouts() {
   rowEl.append(k, v);
   host.appendChild(rowEl);
 
-  const scene = freeLabState.scene || inferScene(freeLabState.items, lang);
+  const scene = freeLabState.scene
+    || inferScene(freeLabState.items, lang, freeLabState.probes);
   freeLabState.scene = scene;
   freeLabState.match = detectAssembly(freeLabState.items);
 
@@ -880,7 +881,7 @@ function renderTeach() {
     host.appendChild(head);
     const body = document.createElement('div');
     body.className = 'phase-body';
-    freeLabState.scene = inferScene(freeLabState.items, lang);
+    freeLabState.scene = inferScene(freeLabState.items, lang, freeLabState.probes);
     freeLabState.match = detectAssembly(freeLabState.items);
     body.append(paragraph(
       freeLabState.scene ? t(lang, 'canvasLiveBody') : t(lang, 'freeLabBody'),

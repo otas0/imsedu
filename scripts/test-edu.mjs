@@ -545,26 +545,64 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
   const scene = inferScene(free.items, 'zh');
   assert(scene?.kind === 'plane-mirror' && scene.ghost, 'candle + mirror draws virtual-image scene');
   assert(Math.abs(scene.ghost.x - (2 * 320 - 200)) < 1, 'virtual image mirrors across plane');
+  assert(scene.reflection?.kind === 'reflection', 'candle + mirror also builds reflection rays');
   free.selectedId = 'a';
   assert(deleteSelected(free) && free.items.length === 1, 'canvas can delete selected gear');
   assert(free.group === 'optics', 'free-lab starts with optics open');
+  free.items = [{ id: 'm', equip: 'planeMirror', x: 320, y: 200 }];
+  const refl = inferScene(free.items, 'zh');
+  assert(refl?.kind === 'reflection' && refl.probes?.aim, 'lone mirror → reflection with aim probe');
+  assert(refl.readout?.some((r) => /θᵢ|入射角/.test(r.zh) || /θi|incident/i.test(r.en)), 'reflection readout has θᵢ');
+  free.items = [{ id: 'c', equip: 'candle', x: 200, y: 160 }, { id: 'g', equip: 'glassPlate', x: 300, y: 180 }];
+  const refr = inferScene(free.items, 'zh');
+  assert(refr?.kind === 'refraction' && !refr.tir, 'candle + glass plate → refraction (not imaging)');
+  assert(refr.readout?.some((r) => /斯涅尔|Snell/i.test(r.value) || /θ₂|折射/.test(r.zh)), 'refraction readout cites Snell');
+  free.items = [
+    { id: 'c1', equip: 'candle', x: 180, y: 160 },
+    { id: 'c2', equip: 'candle', x: 420, y: 160 },
+    { id: 'g', equip: 'glassPlate', x: 300, y: 180 },
+  ];
+  assert(inferScene(free.items, 'zh')?.kind === 'plane-mirror', 'dual candle + glass → imaging');
+  free.items = [{ id: 'c', equip: 'candle', x: 160, y: 180 }, { id: 'l', equip: 'convexLens', x: 300, y: 180 }];
+  assert(inferScene(free.items, 'zh')?.kind === 'convex-lens', 'candle + convex lens scene');
+  free.items = [{ id: 'cell', equip: 'cell', x: 200, y: 200 }, { id: 'lamp', equip: 'lamp', x: 320, y: 200 }];
+  assert(inferScene(free.items, 'zh')?.kind === 'circuit', 'cell + lamp → circuit');
+  free.items = [{ id: 'b', equip: 'block', x: 220, y: 200 }, { id: 'lev', equip: 'lever', x: 300, y: 220 }];
+  assert(inferScene(free.items, 'zh')?.kind === 'lever', 'block + lever → lever');
+  free.items = [{ id: 'bk', equip: 'beaker', x: 280, y: 220 }, { id: 'th', equip: 'thermometer', x: 300, y: 200 }];
+  assert(inferScene(free.items, 'zh')?.kind === 'melting', 'beaker + thermometer → melting');
   free.items = [{ id: 'm', equip: 'planeMirror', x: 320, y: 200 }];
   const tab = freeLabPointer({ type: 'down', x: 20, y: 20 }, free, 640, 400);
   assert(tab.consumed && free.group === null, 'free-lab accordion collapses open section');
   const reopen = freeLabPointer({ type: 'down', x: 20, y: 20 }, free, 640, 400);
   assert(reopen.changed && free.group === 'optics', 'free-lab accordion reopens section');
-  const { toolbarLayout } = await import('../js/lab/free-lab.js');
+  const { toolbarLayout, hitAimProbe } = await import('../js/lab/free-lab.js');
   const lay = toolbarLayout(free, 400, 'zh');
   assert(lay.rows.length >= 6, 'open optics lists spaced rows');
   const ys = lay.rows.map((r) => r.y);
   for (let i = 1; i < ys.length; i++) {
     assert(ys[i] - ys[i - 1] >= 50, `toolbar row spacing ${ys[i] - ys[i - 1]}`);
   }
+  free.items = [{ id: 'm', equip: 'planeMirror', x: 320, y: 200 }];
+  free.probes = null;
+  free.scene = inferScene(free.items, 'zh', free.probes);
+  if (free.scene?.probes?.aim) free.probes = { aim: { ...free.scene.probes.aim } };
+  free.scene = inferScene(free.items, 'zh', free.probes);
+  const aim = free.scene.probes.aim;
+  assert(hitAimProbe(free.scene, aim.x, aim.y), 'aim probe is hittable');
+  const aimDrag = freeLabPointer({ type: 'down', x: aim.x, y: aim.y }, free, 640, 400);
+  assert(aimDrag.consumed && free.drag?.aim, 'canvas can drag reflection aim');
+  freeLabPointer({ type: 'move', x: aim.x - 20, y: aim.y + 10 }, free, 640, 400);
+  freeLabPointer({ type: 'up', x: aim.x - 20, y: aim.y + 10 }, free, 640, 400);
+  assert(free.probes?.aim?.x === aim.x - 20, 'aim probe position persists after drag');
   free.scene = scene;
   free.live = false;
   free.runBtn = { x: 500, y: 360, w: 100, h: 26 };
   const runHit = freeLabPointer({ type: 'down', x: 520, y: 370 }, free, 640, 400);
   assert(runHit.action === 'run', 'canvas run toggles rays on the bench');
+  const scenesMod = readFileSync(new URL('../js/lab/canvas-scenes.js', import.meta.url), 'utf8');
+  assert(scenesMod.includes('sceneReflection') && scenesMod.includes('sceneRefraction'), 'canvas-scenes owns reflection/refraction');
+  assert(scenesMod.includes('snell(') && scenesMod.includes('reflectionLaw('), 'optics scenes call physics APIs');
 }
 assert(appJs.includes("parts[0] === 'lab'") && appJs.includes('enterFreeLab'), 'app wires #/lab free canvas');
 assert(appJs.includes('enterPlacement') && appJs.includes("=== 'setup'") && appJs.includes('inPlacementMode'), 'app wires separate placement mode');

@@ -8,8 +8,14 @@ import {
   EQUIPMENT, EQUIPMENT_GROUPS, equipmentByGroup, drawEquipment, hitEquipment,
   BENCH, INK, MUTED, SEC, PAPER,
 } from './equipment.js?v=__BUILD__';
-import { GUIDED_LAYOUTS } from './guided-layouts.js?v=__BUILD__';
-import { planeMirrorImage, thinLens } from '../physics/optics.js?v=__BUILD__';
+import {
+  detectAssembly,
+  inferScene,
+  drawSceneOverlay,
+  hitAimProbe,
+} from './canvas-scenes.js?v=__BUILD__';
+
+export { detectAssembly, inferScene, drawSceneOverlay, hitAimProbe };
 
 function L(lang, zh, en) {
   return lang === 'en' ? en : zh;
@@ -22,8 +28,6 @@ function uid() {
 
 /** Selection outline (GeoGebra-like accent). */
 export const SELECT = '#2d70b3';
-const GHOST = '#5b8ec9';
-const PX_PER_CM = 6;
 
 export function createFreeLabState() {
   return {
@@ -41,199 +45,9 @@ export function createFreeLabState() {
     runBtn: null,
     /** Hit target for on-halo delete (×). */
     deleteBtn: null,
+    /** Synthetic aim probe for lone mirror / glass (reflection & refraction). */
+    probes: null,
   };
-}
-
-/** Loose canvas recipes (candle + plane mirror → imaging) plus textbook trays. */
-const CANVAS_RECIPES = [
-  {
-    simId: 'plane-mirror',
-    title: { zh: '平面镜成像', en: 'Plane-mirror imaging' },
-    need: { candle: 1, planeMirror: 1 },
-    score: 3,
-  },
-  {
-    simId: 'plane-mirror',
-    title: { zh: '平面镜成像', en: 'Plane-mirror imaging' },
-    need: { candle: 1, glassPlate: 1 },
-    score: 3,
-  },
-  {
-    simId: 'convex-lens',
-    title: { zh: '凸透镜成像', en: 'Convex-lens imaging' },
-    need: { candle: 1, convexLens: 1 },
-    score: 4,
-  },
-  {
-    simId: 'pinhole',
-    title: { zh: '小孔成像', en: 'Pinhole imaging' },
-    need: { candle: 1, pinholeCard: 1 },
-    score: 3,
-  },
-  {
-    simId: 'reflection',
-    title: { zh: '光的反射', en: 'Reflection' },
-    need: { planeMirror: 1 },
-    score: 1,
-  },
-];
-
-function countEquip(items) {
-  const have = {};
-  for (const it of items) have[it.equip] = (have[it.equip] || 0) + 1;
-  return have;
-}
-
-export function detectAssembly(items) {
-  const have = countEquip(items);
-  let best = null;
-  for (const recipe of CANVAS_RECIPES) {
-    const ok = Object.keys(recipe.need).every((k) => (have[k] || 0) >= recipe.need[k]);
-    if (!ok) continue;
-    if (!best || recipe.score > best.score) {
-      best = { simId: recipe.simId, title: recipe.title, score: recipe.score };
-    }
-  }
-  for (const layout of Object.values(GUIDED_LAYOUTS)) {
-    const need = {};
-    for (const id of layout.tray) need[id] = (need[id] || 0) + 1;
-    const ok = Object.keys(need).every((k) => (have[k] || 0) >= need[k]);
-    if (!ok) continue;
-    const score = Object.values(need).reduce((a, b) => a + b, 0) + 0.5;
-    if (!best || score > best.score) best = { simId: layout.simId, title: layout.title, score };
-  }
-  return best;
-}
-
-/**
- * Infer a drawable physics scene from placed gear (positions drive the model).
- * @returns {null | { kind: string, title: object, readout: object[], ghost?: object, rays?: object[] }}
- */
-export function inferScene(items, lang = 'zh') {
-  const candles = items.filter((it) => it.equip === 'candle');
-  const mirror = items.find((it) => it.equip === 'planeMirror' || it.equip === 'glassPlate');
-  const lens = items.find((it) => it.equip === 'convexLens');
-  const hole = items.find((it) => it.equip === 'pinholeCard');
-  const screen = items.find((it) => it.equip === 'screen');
-
-  if (mirror && candles.length >= 1) {
-    // Prefer object on the clearer side of the mirror (larger |Δx|).
-    const obj = candles.reduce((a, b) => (
-      Math.abs(a.x - mirror.x) >= Math.abs(b.x - mirror.x) ? a : b
-    ));
-    const dPx = Math.abs(obj.x - mirror.x);
-    const dCm = Math.max(0.5, dPx / PX_PER_CM);
-    const phys = planeMirrorImage({ d: dCm, h: 8 });
-    const gx = mirror.x + Math.sign(mirror.x - obj.x || 1) * dPx;
-    const gy = obj.y;
-    return {
-      kind: 'plane-mirror',
-      simId: 'plane-mirror',
-      title: { zh: '平面镜成像', en: 'Plane-mirror imaging' },
-      obj,
-      mirror,
-      ghost: { equip: 'candle', x: gx, y: gy },
-      rays: [
-        { x1: obj.x, y1: obj.y - 20, x2: mirror.x, y2: obj.y - 20 },
-        { x1: mirror.x, y1: obj.y - 20, x2: gx, y2: gy - 20, dash: true },
-      ],
-      readout: [
-        { en: 'Object distance d', zh: '物距 d', value: `${dCm.toFixed(1)} cm` },
-        { en: 'Image distance', zh: '像距', value: `${phys.imageD.toFixed(1)} cm` },
-        { en: 'Image', zh: '像', value: L(lang, '虚像 · 正立 · 等大', 'virtual, erect, same size') },
-      ],
-    };
-  }
-
-  if (lens && candles.length >= 1) {
-    const obj = candles[0];
-    const uPx = Math.abs(obj.x - lens.x);
-    const u = Math.max(2, uPx / PX_PER_CM);
-    const f = 12;
-    const image = thinLens({ u, f, h: 6 });
-    const scene = {
-      kind: 'convex-lens',
-      simId: 'convex-lens',
-      title: { zh: '凸透镜成像', en: 'Convex-lens imaging' },
-      obj,
-      lens,
-      f,
-      readout: [
-        { en: 'u', zh: '物距 u', value: `${u.toFixed(1)} cm` },
-        { en: 'f', zh: '焦距 f', value: `${f} cm` },
-      ],
-    };
-    if (Number.isFinite(image.v)) {
-      const side = Math.sign(lens.x - obj.x || 1);
-      const gx = lens.x + side * image.v * PX_PER_CM;
-      const gy = obj.y + (image.orient === 'inverted' ? 0 : 0);
-      // Flip vertically for inverted real images (shift marker).
-      scene.ghost = {
-        equip: 'candle',
-        x: gx,
-        y: gy,
-        inverted: image.orient === 'inverted',
-        virtual: image.kind === 'virtual',
-      };
-      scene.readout.push(
-        { en: 'v', zh: '像距 v', value: `${image.v.toFixed(1)} cm` },
-        {
-          en: 'Image',
-          zh: '像',
-          value: L(
-            lang,
-            `${image.kind === 'real' ? '实像' : '虚像'} · ${image.orient === 'inverted' ? '倒立' : '正立'}`,
-            `${image.kind}, ${image.orient}`,
-          ),
-        },
-      );
-      if (screen) {
-        const s = Math.abs(screen.x - lens.x) / PX_PER_CM;
-        scene.readout.push({
-          en: 'Screen',
-          zh: '光屏',
-          value: Math.abs(s - Math.abs(image.v)) < 1.5
-            ? L(lang, '大致对准清晰像', 'near sharp image')
-            : L(lang, '未对准像面', 'off the image plane'),
-        });
-      }
-    } else {
-      scene.readout.push({ en: 'v', zh: '像距 v', value: '∞' });
-    }
-    return scene;
-  }
-
-  if (hole && candles.length >= 1) {
-    const obj = candles[0];
-    const u = Math.max(1, Math.abs(obj.x - hole.x) / PX_PER_CM);
-    const v = screen ? Math.max(1, Math.abs(screen.x - hole.x) / PX_PER_CM) : u;
-    const m = v / u;
-    return {
-      kind: 'pinhole',
-      simId: 'pinhole',
-      title: { zh: '小孔成像', en: 'Pinhole imaging' },
-      obj,
-      hole,
-      screen,
-      ghost: screen
-        ? {
-          equip: 'candle',
-          x: screen.x,
-          y: obj.y + (obj.y > hole.y ? -18 : 18),
-          inverted: true,
-          virtual: false,
-        }
-        : null,
-      readout: [
-        { en: 'u', zh: '物距', value: `${u.toFixed(1)} cm` },
-        { en: 'v', zh: '像距', value: `${v.toFixed(1)} cm` },
-        { en: '|m|', zh: '|m|', value: m.toFixed(2) },
-        { en: 'Image', zh: '像', value: L(lang, '倒立实像', 'inverted real') },
-      ],
-    };
-  }
-
-  return null;
 }
 
 /** @deprecated kept for callers that mapped into textbook sims */
@@ -367,56 +181,14 @@ function drawSelectionHalo(ctx, it, state) {
   state.deleteBtn = { x: dx - 10, y: dy - 10, w: 20, h: 20, itemId: it.id };
 }
 
-function drawGhost(ctx, ghost, lang) {
-  if (!ghost) return;
-  ctx.save();
-  ctx.globalAlpha = 0.45;
-  if (ghost.inverted) {
-    ctx.translate(ghost.x, ghost.y);
-    ctx.scale(1, -1);
-    drawEquipment(ctx, ghost.equip, 0, 0, { lit: false });
-  } else {
-    drawEquipment(ctx, ghost.equip, ghost.x, ghost.y, { lit: false });
+function syncProbes(state, scene) {
+  if (scene?.probes?.aim) {
+    if (!state.probes) state.probes = {};
+    if (!state.probes.aim) state.probes.aim = { ...scene.probes.aim };
+  } else if (state.probes && !scene?.probes) {
+    // Clear stale aim when gear now provides a real source (candle, etc.).
+    state.probes = null;
   }
-  ctx.restore();
-  ctx.save();
-  ctx.strokeStyle = GHOST;
-  ctx.setLineDash([4, 3]);
-  ctx.lineWidth = 1.4;
-  const def = EQUIPMENT[ghost.equip];
-  const hw = Math.max(14, (def?.w || 36) * 0.5);
-  const hh = Math.max(14, (def?.h || 36) * 0.5);
-  ctx.strokeRect(ghost.x - hw, ghost.y - hh, hw * 2, hh * 2);
-  ctx.setLineDash([]);
-  ctx.fillStyle = GHOST;
-  ctx.font = '11px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(
-    ghost.virtual === false
-      ? L(lang, '实像', 'real image')
-      : L(lang, '虚像', 'virtual image'),
-    ghost.x,
-    ghost.y + hh + 14,
-  );
-  ctx.restore();
-}
-
-function drawSceneOverlay(ctx, scene, live, lang) {
-  if (!scene) return;
-  if (live && scene.rays) {
-    for (const r of scene.rays) {
-      ctx.save();
-      ctx.strokeStyle = SELECT;
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash(r.dash ? [5, 4] : []);
-      ctx.beginPath();
-      ctx.moveTo(r.x1, r.y1);
-      ctx.lineTo(r.x2, r.y2);
-      ctx.stroke();
-      ctx.restore();
-    }
-  }
-  drawGhost(ctx, scene.ghost, lang);
 }
 
 function drawStatusBar(ctx, w, h, state, lang) {
@@ -482,11 +254,15 @@ export function drawFreeLab(ctx, w, h, state, lang) {
   ctx.fill();
   ctx.stroke();
 
-  state.scene = inferScene(state.items, lang);
+  state.scene = inferScene(state.items, lang, state.probes);
+  syncProbes(state, state.scene);
+  // Re-infer once aim was seeded so probes stick for hit-testing.
+  if (state.probes?.aim) {
+    state.scene = inferScene(state.items, lang, state.probes);
+  }
   state.match = detectAssembly(state.items);
   state.deleteBtn = null;
 
-  // Physics overlay behind / with gear.
   drawSceneOverlay(ctx, state.scene, state.live, lang);
 
   for (const it of state.items) {
@@ -504,8 +280,8 @@ export function drawFreeLab(ctx, w, h, state, lang) {
   ctx.fillText(
     L(
       lang,
-      '拖入器材即在台面仿真；点选后可删除。蜡烛+平面镜 → 虚像',
-      'Place gear to simulate on the bench; select to delete. Candle + mirror → virtual image',
+      '拖入器材即在台面仿真；点选后可删除。反射/折射可拖入射点',
+      'Place gear to simulate on the bench; select to delete. Drag aim for reflection/refraction',
     ),
     TOOLBAR_W + 16,
     40,
@@ -622,6 +398,16 @@ export function freeLabPointer(ev, state, w, h) {
       return { consumed: true, changed: false };
     }
 
+    // Drag synthetic aim probe (reflection / refraction).
+    const scene = state.scene || inferScene(state.items, 'zh', state.probes);
+    if (hitAimProbe(scene, x, y)) {
+      if (!state.probes) state.probes = {};
+      if (!state.probes.aim) state.probes.aim = { ...(scene.probes?.aim || { x, y }) };
+      state.drag = { aim: true, px: x, py: y };
+      state.selectedId = null;
+      return { consumed: true, changed: true };
+    }
+
     // Always allow selecting / dragging placed gear (live stays on canvas).
     for (let i = state.items.length - 1; i >= 0; i--) {
       const it = state.items[i];
@@ -643,6 +429,11 @@ export function freeLabPointer(ev, state, w, h) {
   if (type === 'move' && state.drag) {
     state.drag.px = x;
     state.drag.py = y;
+    if (state.drag.aim) {
+      if (!state.probes) state.probes = {};
+      state.probes.aim = { x, y, synthetic: true };
+      return { consumed: true, changed: true };
+    }
     if (state.drag.itemId) {
       const it = state.items.find((e) => e.id === state.drag.itemId);
       if (it) {
@@ -656,11 +447,17 @@ export function freeLabPointer(ev, state, w, h) {
   if (type === 'up' && state.drag) {
     const drag = state.drag;
     state.drag = null;
+    if (drag.aim) {
+      if (!state.probes) state.probes = {};
+      state.probes.aim = { x, y, synthetic: true };
+      return { consumed: true, changed: true };
+    }
     if (drag.fromToolbar) {
       if (x > TOOLBAR_W + 8) {
         const id = uid();
         state.items.push({ id, equip: drag.equip, x, y });
         state.selectedId = id;
+        state.probes = null;
       }
       return { consumed: true, changed: true };
     }
@@ -670,6 +467,7 @@ export function freeLabPointer(ev, state, w, h) {
         if (x < TOOLBAR_W) {
           state.items = state.items.filter((e) => e.id !== drag.itemId);
           if (state.selectedId === drag.itemId) state.selectedId = null;
+          state.probes = null;
         } else {
           it.x = x;
           it.y = y;
@@ -703,6 +501,7 @@ export function clearFreeLab(state) {
   state.live = false;
   state.runBtn = null;
   state.deleteBtn = null;
+  state.probes = null;
 }
 
 export function stopCanvasLive(state) {
@@ -718,5 +517,6 @@ export function deleteSelected(state) {
   state.items = state.items.filter((e) => e.id !== state.selectedId);
   state.selectedId = null;
   state.deleteBtn = null;
+  state.probes = null;
   return true;
 }

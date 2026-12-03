@@ -107,6 +107,49 @@ export function detectAssembly(items) {
   return best;
 }
 
+/**
+ * Ghost seats for missing pieces of a partial guided recipe (free-lab hints only).
+ * @param {{ x0: number, y0: number, sw: number, sh: number }} stage
+ */
+export function placementSeatHints(items, stage) {
+  if (!stage || !items?.length) return null;
+  const have = countEquip(items);
+  let best = null;
+  for (const layout of Object.values(GUIDED_LAYOUTS)) {
+    const need = {};
+    for (const id of layout.tray) need[id] = (need[id] || 0) + 1;
+    const haveSome = Object.keys(need).some((k) => (have[k] || 0) > 0);
+    if (!haveSome || hasNeed(have, need)) continue;
+    const used = { ...have };
+    const missing = [];
+    for (const slot of layout.slots) {
+      if ((used[slot.equip] || 0) > 0) {
+        used[slot.equip] -= 1;
+        continue;
+      }
+      const fy = typeof slot.y === 'number' ? slot.y : 0.55;
+      missing.push({
+        equip: slot.equip,
+        x: stage.x0 + slot.x * stage.sw,
+        y: stage.y0 + fy * stage.sh,
+        label: slot.label,
+      });
+    }
+    if (!missing.length) continue;
+    if (!best || missing.length < best.missing.length) {
+      best = { simId: layout.simId, title: layout.title, missing };
+    }
+  }
+  return best;
+}
+
+/** True when the focused/primary scene reports placement-ready theory. */
+export function scenePlacementOk(scene) {
+  if (!scene) return false;
+  if (scene.kind === 'mixed') return (scene.scenes || []).some((s) => !!s.placementOk);
+  return !!scene.placementOk;
+}
+
 function arrow(ctx, x1, y1, x2, y2, color, width = 2) {
   const dx = x2 - x1;
   const dy = y2 - y1;
@@ -206,11 +249,14 @@ function sceneReflection(items, lang, probes) {
   const nnx = hx + nx * nLen;
   const nny = hy;
 
+  // Candle, or aim after the user has touched the probe, counts as placement-ready.
+  const aimReady = !!(candle || probes?.aim);
   return {
     kind: 'reflection',
     simId: 'reflection',
     title: { zh: '光的反射', en: 'Reflection' },
     score: candle ? 5 : 2,
+    placementOk: aimReady,
     src,
     mirror,
     hit: { x: hx, y: hy },
@@ -230,7 +276,7 @@ function sceneReflection(items, lang, probes) {
         ctx.restore();
         label(ctx, L(lang, '入射点（可拖）', 'aim (drag)'), src.x, src.y - 14, RAY, 10, 'center');
       }
-      // Angle marks always (equation-backed); law chip when live.
+      // Angle marks always (equation-backed); law chip when live / placement ready.
       const arcR = live ? 30 : 22;
       angleArc(ctx, hx, hy, -Math.PI / 2, -Math.PI / 2 + (faceLeft ? 1 : -1) * (law.theta * Math.PI / 180), arcR, RAY);
       angleArc(ctx, hx, hy, -Math.PI / 2, -Math.PI / 2 + (faceLeft ? -1 : 1) * (law.thetaR * Math.PI / 180), arcR - 4, RAY2);
@@ -303,11 +349,13 @@ function sceneRefraction(items, lang, probes) {
     }
   }
 
+  const aimReady = !!(candle || probes?.aim);
   return {
     kind: 'refraction',
     simId: 'refraction',
     title: { zh: '光的折射', en: 'Refraction' },
     score: candle ? 5 : 2,
+    placementOk: aimReady && !tir,
     src,
     glass,
     into,
@@ -392,11 +440,13 @@ function scenePlaneMirror(items, lang) {
   const gx = 2 * mirror.x - obj.x;
   const gy = obj.y;
   const match = candles.find((c) => c.id !== obj.id);
+  const matchOk = !match || Math.hypot(match.x - gx, match.y - gy) < 24;
   return {
     kind: 'plane-mirror',
     simId: 'plane-mirror',
     title: { zh: '平面镜成像', en: 'Plane-mirror imaging' },
     score: 6,
+    placementOk: true,
     ghost: { equip: 'candle', x: gx, y: gy, virtual: true },
     draw(ctx, live) {
       dashLine(ctx, obj.x, obj.y, gx, gy, MUTED, 1);
@@ -408,6 +458,7 @@ function scenePlaneMirror(items, lang) {
         arrow(ctx, obj.x, obj.y, mirror.x, mirror.y, RAY2, 1.6);
         dashLine(ctx, mirror.x, mirror.y, gx, gy, GHOST, 1.4);
         label(ctx, L(lang, '虚像', 'virtual image'), gx, gy + 40, GHOST, 11, 'center');
+        label(ctx, 'd′ = d', (obj.x + gx) / 2, Math.min(obj.y, gy) - 28, SEC, 11, 'center');
       }
       if (match) {
         const err = Math.hypot(match.x - gx, match.y - gy);
@@ -426,6 +477,10 @@ function scenePlaneMirror(items, lang) {
       ro('Object distance d', '物距 d', `${dCm.toFixed(1)} cm`),
       ro('Image distance', '像距', `${phys.imageD.toFixed(1)} cm`),
       ro('Image', '像', L(lang, '虚像 · 正立 · 等大 · 左右相反', 'virtual, erect, same size, laterally reversed')),
+      ro('Law', '定律', L(lang, '像距等于物距', 'image distance equals object distance')),
+      ...(match ? [ro('Place', '摆放', matchOk
+        ? L(lang, '像侧已对准', 'match aligned')
+        : L(lang, '把像侧蜡烛拖到虚像处', 'drag match candle onto the image'))] : []),
     ],
   };
 }
@@ -445,17 +500,23 @@ function sceneConvexLens(items, lang) {
   const image = thinLens({ u, f, h: 6 });
   const screenPos = screen ? Math.abs(screen.x - lens.x) / PX_PER_CM : Math.abs(image.v) || u;
   const screenInfo = lensScreen({ aperture: 3, screen: screenPos }, image);
+  const sharp = !!(screen && screenInfo.aligned && image.kind === 'real');
+  const placementOk = aligned && (!screen || Number.isFinite(image.v));
   const scene = {
     kind: 'convex-lens',
     simId: 'convex-lens',
     title: { zh: '凸透镜成像', en: 'Convex-lens imaging' },
     score: 7,
+    placementOk,
     readout: [
       ro('u', '物距 u', `${u.toFixed(1)} cm`),
       ro('f', '焦距 f', `${f} cm`),
       ...(rail ? [ro('Rail', '光具座', aligned
         ? L(lang, '已对齐光轴', 'on optical axis')
-        : L(lang, '离轴（拖到光具座高度）', 'off-axis — drag to rail height'))] : []),
+        : L(lang, '离轴（拖到光具座高度）', 'off-axis — drag to rail height'))] : [
+        ro('Place', '摆放', aligned
+          ? L(lang, '物镜共轴', 'object & lens co-axial')
+          : L(lang, '请水平对齐物与透镜', 'align object and lens horizontally'))]),
     ],
     draw(ctx, live) {
       // Optical axis: prefer the rail when present; F marks sit on axisY.
@@ -466,6 +527,10 @@ function sceneConvexLens(items, lang) {
       dashLine(ctx, lens.x + f * PX_PER_CM, axisY - 8, lens.x + f * PX_PER_CM, axisY + 8, MUTED, 1);
       label(ctx, 'F', lens.x - f * PX_PER_CM, axisY + 18, MUTED, 10, 'center');
       label(ctx, 'F', lens.x + f * PX_PER_CM, axisY + 18, MUTED, 10, 'center');
+      if (!aligned) {
+        label(ctx, L(lang, '拖到光轴高度后再看成像', 'align to axis, then image'), lens.x, axisY - 36, RAY, 11, 'center');
+        return;
+      }
       if (Number.isFinite(image.v)) {
         const side = Math.sign(lens.x - obj.x || 1);
         const ix = lens.x + side * image.v * PX_PER_CM;
@@ -476,10 +541,23 @@ function sceneConvexLens(items, lang) {
         // Ray through optical center
         arrow(ctx, obj.x, obj.y, lens.x, lens.y, RAY, 1.3);
         dashLine(ctx, lens.x, lens.y, ix, axisY + (image.orient === 'inverted' ? 20 : 0), GHOST, 1.2);
+        if (screen) {
+          label(
+            ctx,
+            sharp
+              ? L(lang, '光屏：清晰实像', 'screen: sharp')
+              : L(lang, `光屏：失焦 ~${screenInfo.blurCm?.toFixed?.(1) ?? '—'} cm`, `screen: defocus ~${screenInfo.blurCm?.toFixed?.(1) ?? '—'} cm`),
+            screen.x,
+            screen.y - 36,
+            sharp ? '#1e6b3a' : MUTED,
+            10,
+            'center',
+          );
+        }
         if (live) {
           label(ctx, `u=${u.toFixed(1)}`, (obj.x + lens.x) / 2, axisY + 28, MUTED, 10, 'center');
           label(ctx, `v=${image.v.toFixed(1)}`, (lens.x + ix) / 2, axisY - 28, MUTED, 10, 'center');
-          if (!aligned) label(ctx, L(lang, '离轴', 'off-axis'), lens.x, axisY - 40, RAY, 10, 'center');
+          label(ctx, '1/u + 1/v = 1/f', lens.x, axisY + 44, SEC, 11, 'center');
         }
       }
     },
@@ -581,12 +659,28 @@ function scenePinhole(items, lang) {
 function sceneLever(items, lang) {
   const beam = one(items, 'lever');
   if (!beam) return null;
-  // Prefer loads sitting on / near the beam span (teaches placement).
+  // Only loads on the beam span teach lever theory (no off-bench fallback).
   const rawLoads = [...many(items, 'weight'), ...many(items, 'block')];
+  if (!rawLoads.length) return null;
   const onBeam = rawLoads.filter((load) => Math.abs(load.x - beam.x) <= 70 && load.y <= beam.y + 28);
-  const loads = onBeam.length ? onBeam : rawLoads;
-  if (!loads.length) return null;
-  const sorted = [...loads].sort((a, b) => a.x - b.x);
+  if (!onBeam.length) {
+    return {
+      kind: 'lever',
+      simId: 'lever',
+      title: { zh: '杠杆', en: 'Lever' },
+      score: 5,
+      placementOk: false,
+      readout: [
+        ro('Place', '摆放', L(lang, '把砝码/木块放到杠杆两端', 'set loads on both sides of the beam')),
+      ],
+      draw(ctx) {
+        dashLine(ctx, beam.x, beam.y - 36, beam.x, beam.y + 36, MUTED, 1);
+        label(ctx, L(lang, '支点', 'fulcrum'), beam.x, beam.y + 44, MUTED, 10, 'center');
+        label(ctx, L(lang, '拖到杠杆上', 'drag onto beam'), beam.x, beam.y - 28, RAY, 11, 'center');
+      },
+    };
+  }
+  const sorted = [...onBeam].sort((a, b) => a.x - b.x);
   const left = sorted[0];
   const right = sorted[sorted.length - 1] || left;
   const L1 = Math.max(0.05, Math.abs(left.x - beam.x) / (PX_PER_CM * 10));
@@ -600,12 +694,14 @@ function sceneLever(items, lang) {
     simId: 'lever',
     title: { zh: '杠杆', en: 'Lever' },
     score: 5,
+    placementOk: true,
     readout: [
       ro('F₁L₁', '动力矩', `${out.tau1.toFixed(2)} N·m`),
       ro('F₂L₂', '阻力矩', `${out.tau2.toFixed(2)} N·m`),
       ro('Balance', '平衡', out.balanced
         ? L(lang, '力矩平衡', 'moments balance')
         : L(lang, tip === 'cw' ? '顺时针倾' : '逆时针倾', tip === 'cw' ? 'tips CW' : 'tips CCW')),
+      ro('Law', '定律', L(lang, 'F₁L₁ = F₂L₂', 'F₁L₁ = F₂L₂')),
     ],
     draw(ctx, live) {
       dashLine(ctx, beam.x, beam.y - 36, beam.x, beam.y + 36, MUTED, 1);
@@ -617,8 +713,9 @@ function sceneLever(items, lang) {
       if (live) {
         label(ctx, `F₁L₁=${out.tau1.toFixed(2)}`, left.x, left.y - 14, RAY, 10, 'center');
         label(ctx, `F₂L₂=${out.tau2.toFixed(2)}`, right.x, right.y - 14, RAY2, 10, 'center');
+        label(ctx, 'F₁L₁ = F₂L₂ ?', beam.x, beam.y - 42, SEC, 11, 'center');
         if (!out.balanced) {
-          label(ctx, tip === 'cw' ? '↻' : '↺', beam.x, beam.y - 42, SEC, 16, 'center');
+          label(ctx, tip === 'cw' ? '↻' : '↺', beam.x, beam.y - 58, SEC, 16, 'center');
         }
       }
     },
@@ -675,12 +772,14 @@ function sceneSpring(items, lang) {
     simId: 'spring-scale',
     title: { zh: '弹簧测力计', en: 'Spring scale' },
     score: 3,
+    placementOk: !load || hanging,
     readout: [
       ro('x', '形变量 x', `${(x * 100).toFixed(1)} cm`),
       ro('F', '弹力 F=kx', out.F == null ? L(lang, '超出量程', 'off scale') : `${out.F.toFixed(2)} N`),
       ...(load ? [ro('Hang', '悬挂', hanging
         ? L(lang, '已竖直悬挂', 'hung vertically')
         : L(lang, '未对准挂钩', 'not under hook'))] : []),
+      ...(hanging && out.F != null ? [ro('Law', '定律', 'F = kx')] : []),
     ],
     draw(ctx, live) {
       if (load && hanging) {
@@ -1198,6 +1297,19 @@ function sceneCircuit(items, lang) {
   const voltmeter = one(items, 'voltmeter');
   const wires = many(items, 'wire');
   const Vnear = voltmeter && Math.hypot(voltmeter.x - lamp.x, voltmeter.y - lamp.y) < 90;
+  const seriesCheck = [cell, sw, R, ammeter, lamp].filter(Boolean);
+  let maxGap = 0;
+  for (let i = 0; i < seriesCheck.length; i += 1) {
+    for (let j = i + 1; j < seriesCheck.length; j += 1) {
+      maxGap = Math.max(
+        maxGap,
+        Math.hypot(seriesCheck[i].x - seriesCheck[j].x, seriesCheck[i].y - seriesCheck[j].y),
+      );
+    }
+  }
+  const ySpan = Math.max(...seriesCheck.map((n) => n.y)) - Math.min(...seriesCheck.map((n) => n.y));
+  const branchCoherent = maxGap < 300 && ySpan < 100;
+  const placementOk = branchCoherent && !far;
   // Ohm teaching: E ≈ 3 V; lamp ~5 Ω; rheostat R from position along the branch.
   const Elamp = 5;
   let Rextra = 0;
@@ -1215,39 +1327,43 @@ function sceneCircuit(items, lang) {
     simId: 'circuit',
     title: { zh: '电路', en: 'Circuit' },
     score: 8,
-    lampOn: !open,
+    placementOk,
+    lampOn: !open && placementOk,
     switchClosed: !open,
     readout: [
-      ro('Path', '通路', open ? L(lang, '断路', 'open') : L(lang, '通路', 'closed')),
-      ro('Lamp', '灯', open ? L(lang, '灭', 'off') : L(lang, '亮', 'on')),
-      ro('I', '电流 I', `${I.toFixed(2)} A`),
-      ro('V_lamp', '灯两端电压', `${Vlamp.toFixed(2)} V`),
-      ...(R ? [ro('R', '外电阻 R', `${Rextra.toFixed(1)} Ω`), ro('V_R', '电阻电压', `${VR.toFixed(2)} V`)] : []),
-      ...(ammeter ? [ro('Ammeter', '电流表', `${I.toFixed(2)} A`)] : []),
-      ...(voltmeter ? [ro('Voltmeter', '电压表（灯）', Vnear
+      ro('Path', '通路', !placementOk
+        ? L(lang, '元件未靠拢', 'parts not near branch')
+        : open ? L(lang, '断路', 'open') : L(lang, '通路', 'closed')),
+      ro('Lamp', '灯', (!placementOk || open) ? L(lang, '灭', 'off') : L(lang, '亮', 'on')),
+      ...(placementOk ? [
+        ro('I', '电流 I', `${I.toFixed(2)} A`),
+        ro('V_lamp', '灯两端电压', `${Vlamp.toFixed(2)} V`),
+        ro('Law', '定律', 'I = U / R'),
+      ] : [ro('Place', '摆放', L(lang, '把电源、开关、灯摆成一条支路', 'place cell, switch, lamp on one branch'))]),
+      ...(placementOk && R ? [ro('R', '外电阻 R', `${Rextra.toFixed(1)} Ω`), ro('V_R', '电阻电压', `${VR.toFixed(2)} V`)] : []),
+      ...(placementOk && ammeter ? [ro('Ammeter', '电流表', `${I.toFixed(2)} A`)] : []),
+      ...(placementOk && voltmeter ? [ro('Voltmeter', '电压表（灯）', Vnear
         ? `${Vlamp.toFixed(2)} V`
         : L(lang, '未并联到灯', 'not across lamp'))] : []),
       ...(sw && far ? [ro('Switch', '开关', L(lang, '离支路过远', 'too far from branch'))] : []),
     ],
     draw(ctx, live) {
-      // Order series nodes left→right around the cell–lamp centroid for a cleaner loop.
+      // Order series nodes around the cell–lamp centroid for a cleaner loop.
       const series = [cell, sw, R, ammeter, lamp].filter(Boolean);
       const cx = series.reduce((s, n) => s + n.x, 0) / series.length;
       const cy = series.reduce((s, n) => s + n.y, 0) / series.length;
       series.sort((a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx));
-      // Prefer starting at the cell.
       const start = series.findIndex((n) => n === cell);
       const nodes = start > 0
         ? [...series.slice(start), ...series.slice(0, start)]
         : series;
       for (const w of wires.slice(0, 3)) {
-        // Attach spare wire glyphs near the nearest node (visual only).
         if (!nodes.includes(w)) nodes.push(w);
       }
       ctx.save();
-      ctx.strokeStyle = open ? MUTED : '#1e6b3a';
-      ctx.lineWidth = open ? 1.6 : 2.4;
-      ctx.setLineDash(open ? [5, 4] : []);
+      ctx.strokeStyle = (!placementOk || open) ? MUTED : '#1e6b3a';
+      ctx.lineWidth = (!placementOk || open) ? 1.6 : 2.4;
+      ctx.setLineDash((!placementOk || open) ? [5, 4] : []);
       ctx.beginPath();
       ctx.moveTo(nodes[0].x, nodes[0].y);
       for (let i = 1; i < nodes.length; i += 1) ctx.lineTo(nodes[i].x, nodes[i].y);
@@ -1255,18 +1371,23 @@ function sceneCircuit(items, lang) {
       ctx.lineTo(cell.x, cell.y);
       ctx.stroke();
       ctx.restore();
+      if (!placementOk) {
+        label(ctx, L(lang, '靠近摆成支路', 'cluster into a branch'), (cell.x + lamp.x) / 2, Math.min(cell.y, lamp.y) - 24, MUTED, 11, 'center');
+        return;
+      }
       if (!open) arrow(ctx, cell.x + 8, cell.y - 16, cell.x + 40, cell.y - 16, RAY, 1.6);
       if (ammeter) label(ctx, `${I.toFixed(2)} A`, ammeter.x, ammeter.y - 22, SEC, 11, 'center');
       if (voltmeter) {
         dashLine(ctx, voltmeter.x, voltmeter.y, lamp.x, lamp.y, Vnear ? SEC : MUTED, 1.2);
         label(ctx, Vnear ? `${Vlamp.toFixed(2)} V` : L(lang, '未并联', 'not parallel'), voltmeter.x, voltmeter.y - 22, Vnear ? RAY2 : MUTED, 11, 'center');
       }
-      if (sw && far && live) {
+      if (sw && far) {
         dashLine(ctx, sw.x, sw.y, midX, midY, MUTED, 1);
         label(ctx, L(lang, '靠近支路', 'near branch'), sw.x, sw.y - 18, MUTED, 10, 'center');
       }
       if (live) {
         label(ctx, open ? L(lang, '断路', 'open') : `I=${I.toFixed(2)} A · V=${Vlamp.toFixed(2)} V`, (cell.x + lamp.x) / 2, Math.min(cell.y, lamp.y) - 28, open ? MUTED : '#1e6b3a', 11, 'center');
+        if (!open) label(ctx, 'I = U / R', (cell.x + lamp.x) / 2, Math.min(cell.y, lamp.y) - 44, SEC, 11, 'center');
       }
     },
   };
@@ -1459,10 +1580,11 @@ function inferOneScene(items, lang, probes) {
         ...imaging,
         kind: 'plane-mirror',
         reflection: refl,
+        placementOk: !!(imaging.placementOk ?? true) && !!refl.placementOk,
         score: Math.max(imaging.score || 0, refl.score || 0, 6),
         draw(ctx, live) {
           imaging.draw?.(ctx, live);
-          refl.draw?.(ctx, true);
+          refl.draw?.(ctx, live);
         },
         readout: [...imaging.readout, ...refl.readout],
       };
@@ -1513,6 +1635,7 @@ function composeScenes(scenes, lang) {
   return {
     kind: 'mixed',
     simId: primary.simId,
+    placementOk: scenes.some((s) => !!s.placementOk),
     title: {
       zh: `${primary.title.zh} 等 ${n} 组`,
       en: `${primary.title.en} + ${n - 1} more`,

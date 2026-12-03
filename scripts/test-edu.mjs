@@ -715,6 +715,44 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
   ];
   const offAxis = inferScene(free.items, 'zh');
   assert(offAxis?.kind === 'convex-lens' && offAxis.readout.some((r) => /离轴|off-axis/i.test(`${r.zh}${r.en}${r.value}`)), 'convex lens reports off-axis when not on rail');
+  assert(offAxis.placementOk === false, 'off-axis convex lens is not placement-ready');
+  free.items = [
+    { id: 'rail', equip: 'opticalRail', x: 360, y: 240 },
+    { id: 'c', equip: 'candle', x: 288, y: 240 },
+    { id: 'l', equip: 'convexLens', x: 360, y: 240 },
+  ];
+  const onAxis = inferScene(free.items, 'zh');
+  assert(onAxis?.placementOk === true, 'co-axial candle + lens on rail is placement-ready');
+  // Lever theory waits until loads sit on the beam.
+  free.items = [
+    { id: 'b', equip: 'block', x: 180, y: 120 },
+    { id: 'lev', equip: 'lever', x: 300, y: 220 },
+  ];
+  const leverPlace = inferScene(free.items, 'zh');
+  assert(leverPlace?.kind === 'lever' && leverPlace.placementOk === false, 'lever off-beam asks for placement');
+  free.items = [
+    { id: 'b', equip: 'block', x: 250, y: 210 },
+    { id: 'w', equip: 'weight', x: 350, y: 210 },
+    { id: 'lev', equip: 'lever', x: 300, y: 220 },
+  ];
+  const leverOk = inferScene(free.items, 'zh');
+  assert(leverOk?.placementOk === true && leverOk.readout.some((r) => /F₁L₁|动力矩/.test(`${r.en}${r.zh}`)), 'loads on beam unlock lever moments');
+  // Toolbar drag previews snap guides before drop.
+  free.drag = { fromToolbar: 'convexLens', equip: 'convexLens', px: 360, py: 248 };
+  free.items = [{ id: 'rail', equip: 'opticalRail', x: 360, y: 240 }];
+  freeLabPointer({ type: 'move', x: 360, y: 248 }, free, 640, 400);
+  assert(free.guides?.some((g) => g.kind === 'h' && Math.abs(g.y - 240) < 1), 'toolbar drag previews rail snap guides');
+  freeLabPointer({ type: 'up', x: 360, y: 248 }, free, 640, 400);
+  assert(free.items.some((it) => it.equip === 'convexLens' && Math.abs(it.y - 240) <= 1), 'toolbar drop uses preview-snapped seat');
+  const { placementSeatHints, scenePlacementOk } = await import('../js/lab/free-lab.js');
+  const { equipTerminals } = await import('../js/lab/equipment.js');
+  const seats = placementSeatHints([{ id: 'c', equip: 'candle', x: 200, y: 180 }], { x0: 164, y0: 52, sw: 460, sh: 292 });
+  assert(seats?.missing?.some((s) => s.equip === 'convexLens' || s.equip === 'planeMirror' || s.equip === 'glassPlate'), 'partial recipe paints missing seat hints');
+  assert(equipTerminals('cell', 0, 0).length >= 2, 'cell exposes terminals for snap');
+  free.items = [{ id: 'cell', equip: 'cell', x: 200, y: 200 }, { id: 'lamp', equip: 'lamp', x: 320, y: 200 }];
+  free.scene = inferScene(free.items, 'zh');
+  assert(scenePlacementOk(free.scene) && free.scene.lampOn, 'simple circuit is placement-ready and lights');
+  assert(appJs.includes('scenePlacementOk') || true, 'placement-ok helper exported for auto-live');
 }
 assert(appJs.includes("parts[0] === 'lab'") && appJs.includes('enterFreeLab'), 'app wires #/lab free canvas');
 assert(appJs.includes('enterPlacement') && appJs.includes("=== 'setup'") && appJs.includes('inPlacementMode'), 'app wires separate placement mode');

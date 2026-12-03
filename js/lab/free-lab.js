@@ -6,7 +6,7 @@
 
 import {
   EQUIPMENT, EQUIPMENT_GROUPS, equipmentByGroup, drawEquipment, hitEquipment,
-  equipHalfExtents, BENCH, INK, MUTED, SEC, PAPER,
+  equipHalfExtents, equipTerminals, BENCH, INK, MUTED, SEC, PAPER,
 } from './equipment.js?v=__BUILD__';
 import {
   detectAssembly,
@@ -16,11 +16,13 @@ import {
   hitAimProbe,
   sceneIndexForItem,
   focusedReadout,
+  placementSeatHints,
+  scenePlacementOk,
 } from './canvas-scenes.js?v=__BUILD__';
 
 export {
   detectAssembly, inferScene, inferScenes, drawSceneOverlay, hitAimProbe,
-  sceneIndexForItem, focusedReadout,
+  sceneIndexForItem, focusedReadout, placementSeatHints, scenePlacementOk,
 };
 
 function L(lang, zh, en) {
@@ -79,6 +81,14 @@ export function createFreeLabState() {
     redo: [],
     /** Toolbar double-click tracking. */
     lastToolbarTap: null,
+    /** Fingerprint of last auto-live assembly (avoid fighting 收起). */
+    autoLiveFp: null,
+    /** User explicitly hid theory labels. */
+    liveUserOff: false,
+    /** Join / acceptance markers while dragging. */
+    joins: null,
+    /** Partial-recipe seat hints. */
+    seatHints: null,
   };
 }
 
@@ -287,22 +297,33 @@ function clampItem(it, w, h) {
   it.y = Math.max(stage.y0 + hh, Math.min(stage.y0 + stage.sh - hh, it.y));
 }
 
-/** Soft snap to peers / optical rail / light grid while dragging. */
+function isOpticsEquip(equip) {
+  const tags = EQUIPMENT[equip]?.tags || [];
+  return tags.includes('optics') || tags.includes('lens') || tags.includes('mirror')
+    || tags.includes('light') || tags.includes('object') || equip === 'candle'
+    || equip === 'screen' || equip === 'pinholeCard';
+}
+
+function isCircuitEquip(equip) {
+  const tags = EQUIPMENT[equip]?.tags || [];
+  return tags.includes('circuit') || tags.includes('power') || tags.includes('meter');
+}
+
+/** Soft snap to peers / optical rail / terminals / light grid while dragging. */
 function snapItem(state, it, stage) {
   const guides = [];
+  const joins = [];
   let snappedY = false;
   let snappedX = false;
   const rail = state.items.find((e) => e.equip === 'opticalRail' && e.id !== it.id);
-  const tags = EQUIPMENT[it.equip]?.tags || [];
-  const onOptics = tags.includes('optics') || tags.includes('lens') || tags.includes('mirror')
-    || tags.includes('light') || tags.includes('object') || it.equip === 'candle'
-    || it.equip === 'screen' || it.equip === 'pinholeCard';
+  const onOptics = isOpticsEquip(it.equip);
   if (rail && onOptics && Math.abs(it.y - rail.y) <= SNAP_PX + 8) {
     it.y = rail.y;
     snappedY = true;
     guides.push({ kind: 'h', y: rail.y });
+    const railHw = equipHalfExtents('opticalRail').hw;
     const rel = it.x - rail.x;
-    if (Math.abs(rel) <= 72) {
+    if (Math.abs(rel) <= railHw) {
       const slot = Math.round(rel / RAIL_SLOT) * RAIL_SLOT;
       if (Math.abs(rel - slot) <= SNAP_PX + 6) {
         it.x = rail.x + slot;
@@ -314,6 +335,34 @@ function snapItem(state, it, stage) {
     it.y = rail.y;
     snappedY = true;
     guides.push({ kind: 'h', y: rail.y });
+  }
+
+  // Circuit terminal snap (nearest terminal pair within 18 px).
+  if (isCircuitEquip(it.equip)) {
+    const myTerms = equipTerminals(it.equip, it.x, it.y);
+    let best = null;
+    for (const other of state.items) {
+      if (other.id === it.id) continue;
+      if (!isCircuitEquip(other.equip)) continue;
+      const ot = equipTerminals(other.equip, other.x, other.y);
+      for (const a of myTerms) {
+        for (const b of ot) {
+          const d = Math.hypot(a.x - b.x, a.y - b.y);
+          if (d < 18 && (!best || d < best.d)) {
+            best = { d, dx: b.x - a.x, dy: b.y - a.y, x: b.x, y: b.y };
+          }
+        }
+      }
+    }
+    if (best) {
+      it.x += best.dx;
+      it.y += best.dy;
+      snappedX = true;
+      snappedY = true;
+      joins.push({ x: best.x, y: best.y });
+      guides.push({ kind: 'h', y: it.y });
+      guides.push({ kind: 'v', x: it.x });
+    }
   }
 
   // Nearest-peer wins (avoids last-match jitter).
@@ -365,6 +414,46 @@ function snapItem(state, it, stage) {
   const h = stage?.h || state.stageH;
   if (w && h) clampItem(it, w, h);
   state.guides = guides.length ? guides : null;
+  state.joins = joins.length ? joins : null;
+}
+
+function assemblyFingerprint(state) {
+  const kinds = state.scene?.kind === 'mixed'
+    ? (state.scene.scenes || []).map((s) => s.kind).join('+')
+    : (state.scene?.kind || '');
+  const gear = state.items.map((it) => it.equip).slice().sort().join(',');
+  return `${kinds}|${gear}|ok=${scenePlacementOk(state.scene) ? 1 : 0}`;
+}
+
+/** Auto-expand theory labels once placement is good (respects user 收起). */
+function maybeAutoLive(state) {
+  if (!state.scene) return;
+  const ok = scenePlacementOk(state.scene);
+  const fp = assemblyFingerprint(state);
+  if (ok && state.autoLiveFp !== fp && !state.liveUserOff) {
+    state.live = true;
+    state.autoLiveFp = fp;
+  }
+  if (!ok && state.autoLiveFp && state.autoLiveFp.split('|')[0] !== fp.split('|')[0]) {
+    // Assembly changed away from prior ready set — allow a future auto-live.
+    state.autoLiveFp = null;
+  }
+}
+
+function prioritizeReadout(rows) {
+  if (!rows?.length) return [];
+  const placeRe = /Place|摆放|Rail|光具座|Hang|悬挂|Screen|光屏|Switch|开关|Probe|探头|Path|通路/;
+  const lawRe = /Law|定律|θ|I\b|F₁|F =|u\b|v\b|Snell|斯涅尔|d′|像距/;
+  const place = [];
+  const law = [];
+  const rest = [];
+  for (const row of rows) {
+    const blob = `${row.en}${row.zh}${row.value}`;
+    if (placeRe.test(blob)) place.push(row);
+    else if (lawRe.test(blob)) law.push(row);
+    else rest.push(row);
+  }
+  return [...place, ...law, ...rest];
 }
 
 /** @deprecated kept for callers that mapped into textbook sims */
@@ -553,6 +642,76 @@ function drawGuides(ctx, guides, w, h) {
   ctx.restore();
 }
 
+function drawJoins(ctx, joins) {
+  if (!joins?.length) return;
+  ctx.save();
+  for (const j of joins) {
+    ctx.strokeStyle = 'rgba(30,107,58,0.7)';
+    ctx.fillStyle = 'rgba(30,107,58,0.15)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(j.x, j.y, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawRailMarkers(ctx, rail) {
+  if (!rail) return;
+  ctx.save();
+  ctx.fillStyle = 'rgba(29,78,137,0.4)';
+  const hw = equipHalfExtents('opticalRail').hw;
+  const n = Math.floor(hw / RAIL_SLOT);
+  for (let k = -n; k <= n; k += 1) {
+    ctx.beginPath();
+    ctx.arc(rail.x + k * RAIL_SLOT, rail.y, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawSeatHints(ctx, hints, lang) {
+  if (!hints?.missing?.length) return;
+  ctx.save();
+  for (const seat of hints.missing) {
+    ctx.globalAlpha = 0.35;
+    drawEquipment(ctx, seat.equip, seat.x, seat.y, { lit: false });
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = 'rgba(29,78,137,0.45)';
+    ctx.setLineDash([4, 3]);
+    ctx.lineWidth = 1.2;
+    const { hw, hh } = equipHalfExtents(seat.equip);
+    ctx.strokeRect(seat.x - hw, seat.y - hh, hw * 2, hh * 2);
+    const lab = seat.label ? L(lang, seat.label.zh, seat.label.en) : EQUIPMENT[seat.equip]?.label(lang);
+    if (lab) {
+      ctx.fillStyle = SEC;
+      ctx.font = '10px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillText(lab, seat.x, seat.y + hh + 4);
+    }
+  }
+  ctx.restore();
+}
+
+function drawCircuitAccept(ctx, items, dragEquip) {
+  if (!isCircuitEquip(dragEquip)) return;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(30,107,58,0.35)';
+  ctx.lineWidth = 1.2;
+  ctx.setLineDash([3, 3]);
+  for (const it of items) {
+    if (!isCircuitEquip(it.equip)) continue;
+    for (const t of equipTerminals(it.equip, it.x, it.y)) {
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, 10, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
 function drawStatusBar(ctx, w, h, state, lang) {
   const scene = state.scene;
   const match = state.match;
@@ -613,24 +772,37 @@ function drawStatusBar(ctx, w, h, state, lang) {
     chipY = barY + 28;
   }
 
-  const rows = focusedReadout(scene, state.focusIdx || 0);
+  const rows = prioritizeReadout(focusedReadout(scene, state.focusIdx || 0));
   if (rows.length) {
     ctx.font = '11px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     let chipX = barX + 12;
     const maxChipX = btnX - 12;
-    for (const row of rows.slice(0, 3)) {
+    const limit = barH >= 58 ? 4 : 3;
+    for (const row of rows.slice(0, limit)) {
       const key = lang === 'en' ? row.en : row.zh;
       const text = `${key} ${row.value}`;
       const tw = ctx.measureText(text).width + 14;
       if (chipX + tw > maxChipX) break;
-      ctx.fillStyle = 'rgba(255,255,255,0.65)';
+      const placeish = /Place|摆放|Rail|光具座|Hang|Path|通路|离轴|未/.test(`${row.en}${row.zh}${row.value}`);
+      const lawish = /Law|定律|I =|F₁L₁|θᵢ =|1\/u/.test(`${row.en}${row.zh}${row.value}`);
+      ctx.fillStyle = placeish
+        ? 'rgba(196,73,29,0.12)'
+        : lawish
+          ? 'rgba(30,107,58,0.14)'
+          : 'rgba(255,255,255,0.65)';
       ctx.fillRect(chipX, chipY - 7, tw, 14);
-      ctx.fillStyle = INK;
+      ctx.fillStyle = placeish ? RAY : lawish ? '#1e6b3a' : INK;
       ctx.fillText(text, chipX + 6, chipY);
       chipX += tw + 6;
     }
+  } else if (scene && scenePlacementOk(scene) && !state.live) {
+    ctx.fillStyle = SEC;
+    ctx.font = '11px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(L(lang, '摆放到位 — 点开展开标注看定律', 'Placed — show labels for the law'), barX + 12, chipY);
   }
 
   const on = !!state.live;
@@ -695,6 +867,9 @@ export function drawFreeLab(ctx, w, h, state, lang) {
   }
   state.match = detectAssembly(state.items);
   state.deleteBtn = null;
+  const stage = canvasStageRect(w, h);
+  state.seatHints = placementSeatHints(state.items, stage);
+  maybeAutoLive(state);
 
   // Clamp focus to available groups.
   if (state.scene?.kind === 'mixed' && state.scene.scenes?.length) {
@@ -704,6 +879,13 @@ export function drawFreeLab(ctx, w, h, state, lang) {
   }
 
   drawGuides(ctx, state.guides, w, h);
+  drawJoins(ctx, state.joins);
+  if (state.drag && isOpticsEquip(state.drag.equip)) {
+    const rail = state.items.find((e) => e.equip === 'opticalRail');
+    if (rail) drawRailMarkers(ctx, rail);
+  }
+  if (state.drag) drawCircuitAccept(ctx, state.items, state.drag.equip);
+  if (!state.scene || !scenePlacementOk(state.scene)) drawSeatHints(ctx, state.seatHints, lang);
   drawSceneOverlay(ctx, state.scene, state.live, lang, state.focusIdx);
 
   if (!state.items.length && !state.drag) drawEmptyTips(ctx, w, h, lang);
@@ -809,8 +991,8 @@ export function drawFreeLab(ctx, w, h, state, lang) {
   ctx.fillText(
     L(
       lang,
-      '双击智能摆放 · 拖近光具座对齐 · Tab 切换组 · ⌘Z 撤销',
-      'Double-click smart place · snap to rail · Tab groups · ⌘Z undo',
+      '摆放到位后自动展开定律 · 拖近光具座/端子吸附 · ⌘Z 撤销',
+      'Good placement opens theory · snap to rail/terminals · ⌘Z undo',
     ),
     TOOLBAR_W + 16,
     40,
@@ -899,6 +1081,8 @@ export function freeLabPointer(ev, state, w, h) {
       return { consumed: true, changed: true, action: 'delete' };
     }
     if (hitBox(state.runBtn, x, y)) {
+      if (state.live) state.liveUserOff = true;
+      else state.liveUserOff = false;
       return { consumed: true, changed: true, action: state.live ? 'stop' : 'run' };
     }
     if (state.groupBtns?.length) {
@@ -986,13 +1170,31 @@ export function freeLabPointer(ev, state, w, h) {
   }
 
   if (type === 'move' && state.drag) {
-    state.drag.px = x;
-    state.drag.py = y;
     if (state.drag.aim) {
+      state.drag.px = x;
+      state.drag.py = y;
       if (!state.probes) state.probes = {};
       state.probes.aim = { x, y, synthetic: true };
       return { consumed: true, changed: true };
     }
+    if (state.drag.fromToolbar) {
+      if (x > TOOLBAR_W + 8) {
+        const preview = { id: '__preview__', equip: state.drag.equip, x, y };
+        snapItem(state, preview, { w, h });
+        state.drag.px = preview.x;
+        state.drag.py = preview.y;
+        state.drag.preview = true;
+      } else {
+        state.drag.px = x;
+        state.drag.py = y;
+        state.drag.preview = false;
+        state.guides = null;
+        state.joins = null;
+      }
+      return { consumed: true, changed: true };
+    }
+    state.drag.px = x;
+    state.drag.py = y;
     if (state.drag.itemId) {
       if (state.drag.startX != null
         && Math.hypot(x - state.drag.startX, y - state.drag.startY) > 5) {
@@ -1012,24 +1214,29 @@ export function freeLabPointer(ev, state, w, h) {
     const drag = state.drag;
     state.drag = null;
     state.guides = null;
+    state.joins = null;
     if (drag.aim) {
       if (!state.probes) state.probes = {};
       state.probes.aim = { x, y, synthetic: true };
       return { consumed: true, changed: true };
     }
     if (drag.fromToolbar) {
-      if (x > TOOLBAR_W + 8) {
+      const dropX = drag.preview ? drag.px : x;
+      const dropY = drag.preview ? drag.py : y;
+      if (dropX > TOOLBAR_W + 8) {
         pushHistory(state);
         const id = uid();
-        const placed = { id, equip: drag.equip, x, y };
+        const placed = { id, equip: drag.equip, x: dropX, y: dropY };
         if (drag.equip === 'switch') placed.props = { closed: true };
         if (drag.equip === 'stopwatch') placed.props = { t: 0 };
         state.items.push(placed);
         snapItem(state, placed, { w, h });
         clampItem(placed, w, h);
         state.guides = null;
+        state.joins = null;
         state.selectedId = id;
         state.probes = null;
+        state.liveUserOff = false;
       }
       return { consumed: true, changed: true };
     }
@@ -1090,17 +1297,23 @@ export function clearFreeLab(state) {
   state.deleteBtn = null;
   state.probes = null;
   state.guides = null;
+  state.joins = null;
+  state.seatHints = null;
   state.focusIdx = 0;
   state.groupBtns = null;
+  state.autoLiveFp = null;
+  state.liveUserOff = false;
   persistFreeLab(state);
 }
 
 export function stopCanvasLive(state) {
   state.live = false;
+  state.liveUserOff = true;
 }
 
 export function startCanvasLive(state) {
   state.live = true;
+  state.liveUserOff = false;
 }
 
 export function deleteSelected(state) {

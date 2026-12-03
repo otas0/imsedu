@@ -1248,3 +1248,21 @@ export function equipHalfExtents(id) {
     hh: Math.max(12, (def?.h || 40) * 0.5),
   };
 }
+
+/**
+ * Connection terminals for circuit snap / acceptance circles (bench coords).
+ * @returns {{ x: number, y: number }[]}
+ */
+export function equipTerminals(id, x, y) {
+  switch (id) {
+    case 'cell': return [{ x: x - 22, y }, { x: x + 16, y }];
+    case 'switch': return [{ x: x - 14, y }, { x: x + 14, y }];
+    case 'lamp': return [{ x, y: y + 12 }];
+    case 'resistor': return [{ x: x - 22, y }, { x: x + 22, y }];
+    case 'rheostat': return [{ x: x - 24, y }, { x: x + 24, y }];
+    case 'ammeter':
+    case 'voltmeter': return [{ x: x - 14, y: y + 10 }, { x: x + 14, y: y + 10 }];
+    case 'wire': return [{ x: x - 18, y }, { x: x + 18, y }];
+    default: return [];
+  }
+}

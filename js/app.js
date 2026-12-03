@@ -33,12 +33,16 @@ import {
   drawFreeLab,
   freeLabPointer,
   freeLabScroll,
+  freeLabKey,
   clearFreeLab,
   stopCanvasLive,
   startCanvasLive,
   deleteSelected,
+  undoFreeLab,
+  duplicateSelected,
   detectAssembly,
   inferScene,
+  focusedReadout,
 } from './lab/free-lab.js?v=__BUILD__';
 import { EQUIPMENT } from './lab/equipment.js?v=__BUILD__';
 
@@ -531,10 +535,15 @@ function paintFreeLabReadouts() {
     const mk = document.createElement('span');
     mk.textContent = t(lang, 'freeLabMatch');
     const mv = document.createElement('strong');
-    mv.textContent = lang === 'zh' ? scene.title.zh : scene.title.en;
+    if (scene.kind === 'mixed' && scene.scenes?.length) {
+      const g = scene.scenes[Math.max(0, Math.min(scene.scenes.length - 1, freeLabState.focusIdx || 0))];
+      mv.textContent = `${lang === 'zh' ? g.title.zh : g.title.en} (${(freeLabState.focusIdx || 0) + 1}/${scene.scenes.length})`;
+    } else {
+      mv.textContent = lang === 'zh' ? scene.title.zh : scene.title.en;
+    }
     matchRow.append(mk, mv);
     host.appendChild(matchRow);
-    for (const item of scene.readout || []) {
+    for (const item of focusedReadout(scene, freeLabState.focusIdx || 0)) {
       const r = document.createElement('div');
       const rk = document.createElement('span');
       rk.textContent = tx(lang, item);
@@ -898,6 +907,17 @@ function renderTeach() {
         }
       });
       body.appendChild(del);
+      const dup = document.createElement('button');
+      dup.type = 'button';
+      dup.className = 'ghost';
+      dup.textContent = t(lang, 'canvasDuplicate');
+      dup.addEventListener('click', () => {
+        if (duplicateSelected(freeLabState)) {
+          draw();
+          renderTeach();
+        }
+      });
+      body.appendChild(dup);
     }
     if (freeLabState.scene || freeLabState.match) {
       const run = document.createElement('button');
@@ -909,6 +929,19 @@ function renderTeach() {
         else startCanvasExperiment();
       });
       body.appendChild(run);
+    }
+    if (freeLabState.history?.length) {
+      const undo = document.createElement('button');
+      undo.type = 'button';
+      undo.className = 'ghost';
+      undo.textContent = t(lang, 'canvasUndo');
+      undo.addEventListener('click', () => {
+        if (undoFreeLab(freeLabState)) {
+          draw();
+          renderTeach();
+        }
+      });
+      body.appendChild(undo);
     }
     const clearBtn = document.createElement('button');
     clearBtn.type = 'button';
@@ -1524,18 +1557,31 @@ window.addEventListener('hashchange', () => {
   loadLesson(lessonId, track === 'experiment' ? 'experiment' : phase);
 });
 window.addEventListener('keydown', (ev) => {
-  if (freeLabMode && (ev.key === 'Backspace' || ev.key === 'Delete')) {
-    if (deleteSelected(freeLabState)) {
-      ev.preventDefault();
-      draw();
-      renderTeach();
+  if (freeLabMode) {
+    const tag = (ev.target && ev.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (ev.key === 'Backspace' || ev.key === 'Delete') {
+      if (deleteSelected(freeLabState)) {
+        ev.preventDefault();
+        draw();
+        renderTeach();
+      }
+      return;
     }
-    return;
-  }
-  if (ev.key === 'Escape' && freeLabMode) {
-    if (freeLabState.live) stopCanvasExperiment();
-    else exitFreeLab();
-    return;
+    const keyRes = freeLabKey(ev, freeLabState);
+    if (keyRes.consumed) {
+      ev.preventDefault();
+      if (keyRes.changed) {
+        draw();
+        renderTeach();
+      }
+      return;
+    }
+    if (ev.key === 'Escape') {
+      if (freeLabState.live) stopCanvasExperiment();
+      else exitFreeLab();
+      return;
+    }
   }
   if (ev.key === 'Escape' && placementMode) {
     exitPlacement();

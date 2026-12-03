@@ -14,9 +14,14 @@ import {
   inferScenes,
   drawSceneOverlay,
   hitAimProbe,
+  sceneIndexForItem,
+  focusedReadout,
 } from './canvas-scenes.js?v=__BUILD__';
 
-export { detectAssembly, inferScene, inferScenes, drawSceneOverlay, hitAimProbe };
+export {
+  detectAssembly, inferScene, inferScenes, drawSceneOverlay, hitAimProbe,
+  sceneIndexForItem, focusedReadout,
+};
 
 function L(lang, zh, en) {
   return lang === 'en' ? en : zh;
@@ -50,7 +55,69 @@ export function createFreeLabState() {
     probes: null,
     /** Alignment guides while dragging. */
     guides: null,
+    /** Focused mixed-scene group index. */
+    focusIdx: 0,
+    /** Clickable group chips in the status bar. */
+    groupBtns: null,
+    /** Undo stack of bench snapshots. */
+    history: [],
   };
+}
+
+function cloneItems(items) {
+  return items.map((it) => ({ id: it.id, equip: it.equip, x: it.x, y: it.y }));
+}
+
+function pushHistory(state) {
+  if (!state.history) state.history = [];
+  state.history.push({
+    items: cloneItems(state.items),
+    selectedId: state.selectedId,
+    probes: state.probes ? JSON.parse(JSON.stringify(state.probes)) : null,
+    focusIdx: state.focusIdx || 0,
+  });
+  if (state.history.length > 40) state.history.shift();
+}
+
+export function undoFreeLab(state) {
+  if (!state.history?.length) return false;
+  const snap = state.history.pop();
+  state.items = cloneItems(snap.items);
+  state.selectedId = snap.selectedId;
+  state.probes = snap.probes;
+  state.focusIdx = snap.focusIdx || 0;
+  state.drag = null;
+  state.guides = null;
+  return true;
+}
+
+export function duplicateSelected(state) {
+  if (!state.selectedId) return false;
+  const it = state.items.find((e) => e.id === state.selectedId);
+  if (!it) return false;
+  pushHistory(state);
+  const id = uid();
+  state.items.push({ id, equip: it.equip, x: it.x + 24, y: it.y + 16 });
+  state.selectedId = id;
+  return true;
+}
+
+export function nudgeSelected(state, dx, dy) {
+  if (!state.selectedId) return false;
+  const it = state.items.find((e) => e.id === state.selectedId);
+  if (!it) return false;
+  if (!state.drag) pushHistory(state);
+  it.x += dx;
+  it.y += dy;
+  snapItem(state, it);
+  state.guides = null;
+  return true;
+}
+
+function syncFocusFromSelection(state) {
+  if (!state.selectedId || !state.scene) return;
+  const idx = sceneIndexForItem(state.scene, state.selectedId);
+  if (idx >= 0) state.focusIdx = idx;
 }
 
 const SNAP_PX = 10;
@@ -266,49 +333,79 @@ function drawGuides(ctx, guides, w, h) {
 function drawStatusBar(ctx, w, h, state, lang) {
   const scene = state.scene;
   const match = state.match;
+  state.groupBtns = null;
   if (!scene && !match) {
     state.runBtn = null;
     return;
   }
-  const barY = h - 52;
+  const groups = scene?.kind === 'mixed' && Array.isArray(scene.scenes) ? scene.scenes : null;
+  const barH = groups && groups.length > 1 ? 58 : 44;
+  const barY = h - barH - 8;
   const barX = TOOLBAR_W + 12;
   const barW = w - TOOLBAR_W - 24;
   const title = scene?.title || match?.title;
   ctx.fillStyle = scene ? 'rgba(30,107,58,0.10)' : 'rgba(29,78,137,0.12)';
-  ctx.fillRect(barX, barY, barW, 40);
+  ctx.fillRect(barX, barY, barW, barH);
   ctx.strokeStyle = scene ? '#1e6b3a' : SEC;
   ctx.lineWidth = 1.2;
-  ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, 39);
+  ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
 
   const btnW = lang === 'zh' ? 88 : 108;
   const btnH = 26;
   const btnX = barX + barW - btnW - 8;
-  const btnY = barY + 7;
+  const btnY = barY + (barH - btnH) / 2;
 
-  ctx.fillStyle = scene ? '#1e6b3a' : SEC;
-  ctx.font = 'bold 12px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  const tip = scene
-    ? L(lang, title.zh, title.en)
-    : L(lang, `可做：${title.zh}`, `Ready: ${title.en}`);
-  ctx.fillText(tip, barX + 12, barY + 13);
-
-  // Compact equation chips from the active scene.
-  if (scene?.readout?.length) {
+  let chipY = barY + 14;
+  if (groups && groups.length > 1) {
+    state.groupBtns = [];
+    let gx = barX + 10;
     ctx.font = '11px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
-    ctx.fillStyle = MUTED;
+    ctx.textBaseline = 'middle';
+    groups.forEach((g, i) => {
+      const name = lang === 'en' ? g.title.en : g.title.zh;
+      const short = name.length > 8 ? `${name.slice(0, 7)}…` : name;
+      const tw = ctx.measureText(short).width + 16;
+      if (gx + tw > btnX - 8) return;
+      const on = (state.focusIdx || 0) === i;
+      ctx.fillStyle = on ? '#1e6b3a' : 'rgba(255,255,255,0.7)';
+      ctx.fillRect(gx, barY + 6, tw, 18);
+      ctx.strokeStyle = on ? '#1e6b3a' : 'rgba(29,78,137,0.35)';
+      ctx.strokeRect(gx + 0.5, barY + 6.5, tw - 1, 17);
+      ctx.fillStyle = on ? PAPER : SEC;
+      ctx.textAlign = 'center';
+      ctx.fillText(short, gx + tw / 2, barY + 15);
+      state.groupBtns.push({ x: gx, y: barY + 6, w: tw, h: 18, idx: i });
+      gx += tw + 6;
+    });
+    chipY = barY + 36;
+  } else {
+    ctx.fillStyle = scene ? '#1e6b3a' : SEC;
+    ctx.font = 'bold 12px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const tip = scene
+      ? L(lang, title.zh, title.en)
+      : L(lang, `可做：${title.zh}`, `Ready: ${title.en}`);
+    ctx.fillText(tip, barX + 12, barY + 14);
+    chipY = barY + 28;
+  }
+
+  const rows = focusedReadout(scene, state.focusIdx || 0);
+  if (rows.length) {
+    ctx.font = '11px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
     let chipX = barX + 12;
     const maxChipX = btnX - 12;
-    for (const row of scene.readout.slice(0, 3)) {
+    for (const row of rows.slice(0, 3)) {
       const key = lang === 'en' ? row.en : row.zh;
       const text = `${key} ${row.value}`;
       const tw = ctx.measureText(text).width + 14;
       if (chipX + tw > maxChipX) break;
       ctx.fillStyle = 'rgba(255,255,255,0.65)';
-      ctx.fillRect(chipX, barY + 22, tw, 14);
+      ctx.fillRect(chipX, chipY - 7, tw, 14);
       ctx.fillStyle = INK;
-      ctx.fillText(text, chipX + 6, barY + 29);
+      ctx.fillText(text, chipX + 6, chipY);
       chipX += tw + 6;
     }
   }
@@ -321,6 +418,7 @@ function drawStatusBar(ctx, w, h, state, lang) {
   ctx.fillStyle = on ? '#1e6b3a' : PAPER;
   ctx.font = 'bold 12px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
   ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
   ctx.fillText(
     on ? L(lang, '收起标注', 'Hide labels') : L(lang, '展开标注', 'Show labels'),
     btnX + btnW / 2,
@@ -373,18 +471,35 @@ export function drawFreeLab(ctx, w, h, state, lang) {
   state.match = detectAssembly(state.items);
   state.deleteBtn = null;
 
+  // Clamp focus to available groups.
+  if (state.scene?.kind === 'mixed' && state.scene.scenes?.length) {
+    state.focusIdx = Math.max(0, Math.min(state.scene.scenes.length - 1, state.focusIdx || 0));
+  } else {
+    state.focusIdx = 0;
+  }
+
   drawGuides(ctx, state.guides, w, h);
-  drawSceneOverlay(ctx, state.scene, state.live, lang);
+  drawSceneOverlay(ctx, state.scene, state.live, lang, state.focusIdx);
 
   if (!state.items.length && !state.drag) drawEmptyTips(ctx, w, h, lang);
 
+  const focusUsed = new Set(
+    state.scene?.kind === 'mixed'
+      ? (state.scene.scenes?.[state.focusIdx || 0]?.used || [])
+      : (state.scene?.used || []),
+  );
+
   for (const it of state.items) {
     if (it.id === state.selectedId) drawSelectionHalo(ctx, it, state);
+    const inFocus = !focusUsed.size || focusUsed.has(it.id) || state.scene?.kind !== 'mixed';
+    ctx.save();
+    if (!inFocus) ctx.globalAlpha = 0.55;
     const opts = {
-      lit: it.equip === 'candle' || (it.equip === 'lamp' && !!state.scene?.lampOn),
+      lit: it.equip === 'candle' || (it.equip === 'lamp' && !!state.scene?.lampOn && inFocus),
     };
     if (it.equip === 'switch') opts.closed = !!state.scene?.switchClosed;
     drawEquipment(ctx, it.equip, it.x, it.y, opts);
+    ctx.restore();
   }
 
   ctx.fillStyle = INK;
@@ -397,8 +512,8 @@ export function drawFreeLab(ctx, w, h, state, lang) {
   ctx.fillText(
     L(
       lang,
-      '可混合多组器材 · 对齐吸附 · 点选可删 · 反射/折射可拖入射点',
-      'Mix assemblies freely · snap while dragging · select to delete · drag aim for reflection/refraction',
+      '混合多组 · 点组切换焦点 · ⌘Z 撤销 · 方向键微调 · ⌘D 复制',
+      'Mix groups · tap group to focus · ⌘Z undo · arrows nudge · ⌘D duplicate',
     ),
     TOOLBAR_W + 16,
     40,
@@ -489,6 +604,14 @@ export function freeLabPointer(ev, state, w, h) {
     if (hitBox(state.runBtn, x, y)) {
       return { consumed: true, changed: true, action: state.live ? 'stop' : 'run' };
     }
+    if (state.groupBtns?.length) {
+      for (const b of state.groupBtns) {
+        if (hitBox(b, x, y)) {
+          state.focusIdx = b.idx;
+          return { consumed: true, changed: true };
+        }
+      }
+    }
 
     if (x < TOOLBAR_W) {
       for (const hdr of layout.headers) {
@@ -529,10 +652,12 @@ export function freeLabPointer(ev, state, w, h) {
     for (let i = state.items.length - 1; i >= 0; i--) {
       const it = state.items[i];
       if (hitEquipment(it.equip, it.x, it.y, x, y)) {
+        pushHistory(state);
         state.selectedId = it.id;
         state.drag = { itemId: it.id, equip: it.equip, px: x, py: y, ox: it.x, oy: it.y };
         state.items.splice(i, 1);
         state.items.push(it);
+        syncFocusFromSelection(state);
         return { consumed: true, changed: true };
       }
     }
@@ -573,6 +698,7 @@ export function freeLabPointer(ev, state, w, h) {
     }
     if (drag.fromToolbar) {
       if (x > TOOLBAR_W + 8) {
+        pushHistory(state);
         const id = uid();
         const placed = { id, equip: drag.equip, x, y };
         state.items.push(placed);
@@ -580,6 +706,7 @@ export function freeLabPointer(ev, state, w, h) {
         state.guides = null;
         state.selectedId = id;
         state.probes = null;
+        // Focus will sync after next infer on draw.
       }
       return { consumed: true, changed: true };
     }
@@ -595,6 +722,7 @@ export function freeLabPointer(ev, state, w, h) {
           it.y = y;
           snapItem(state, it);
           state.guides = null;
+          syncFocusFromSelection(state);
         }
       }
       return { consumed: true, changed: true };
@@ -616,6 +744,7 @@ export function freeLabScroll(state, dy, h) {
 }
 
 export function clearFreeLab(state) {
+  if (state.items.length) pushHistory(state);
   state.items = [];
   state.drag = null;
   state.match = null;
@@ -627,6 +756,8 @@ export function clearFreeLab(state) {
   state.deleteBtn = null;
   state.probes = null;
   state.guides = null;
+  state.focusIdx = 0;
+  state.groupBtns = null;
 }
 
 export function stopCanvasLive(state) {
@@ -639,9 +770,34 @@ export function startCanvasLive(state) {
 
 export function deleteSelected(state) {
   if (!state.selectedId) return false;
+  pushHistory(state);
   state.items = state.items.filter((e) => e.id !== state.selectedId);
   state.selectedId = null;
   state.deleteBtn = null;
   state.probes = null;
   return true;
+}
+
+/**
+ * Keyboard: arrows nudge, ⌘/Ctrl+Z undo, ⌘/Ctrl+D duplicate.
+ * @returns {{ consumed: boolean, changed: boolean }}
+ */
+export function freeLabKey(ev, state) {
+  const mod = ev.metaKey || ev.ctrlKey;
+  if (mod && (ev.key === 'z' || ev.key === 'Z')) {
+    if (undoFreeLab(state)) return { consumed: true, changed: true };
+    return { consumed: true, changed: false };
+  }
+  if (mod && (ev.key === 'd' || ev.key === 'D')) {
+    if (duplicateSelected(state)) return { consumed: true, changed: true };
+    return { consumed: true, changed: false };
+  }
+  const step = ev.shiftKey ? 10 : 2;
+  if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight' || ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {
+    const dx = ev.key === 'ArrowLeft' ? -step : ev.key === 'ArrowRight' ? step : 0;
+    const dy = ev.key === 'ArrowUp' ? -step : ev.key === 'ArrowDown' ? step : 0;
+    const ok = nudgeSelected(state, dx, dy);
+    return { consumed: ok, changed: ok };
+  }
+  return { consumed: false, changed: false };
 }

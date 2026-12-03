@@ -632,6 +632,25 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
   assert(kinds.has('bar-magnet'), 'magnet stays active beside other assemblies');
   assert(mixed.lampOn, 'mixed scene preserves circuit lamp-on');
   assert(typeof mixed.draw === 'function', 'mixed scene draws every group overlay');
+  free.items = [
+    { id: 'cell', equip: 'cell', x: 200, y: 200 },
+    { id: 'lamp', equip: 'lamp', x: 320, y: 200 },
+    { id: 'A', equip: 'ammeter', x: 260, y: 200 },
+    { id: 'R', equip: 'rheostat', x: 280, y: 240 },
+  ];
+  const metered = inferScene(free.items, 'zh');
+  assert(metered?.kind === 'circuit' && metered.readout.some((r) => /电流表|Ammeter/.test(r.zh) || /Ammeter/i.test(r.en)), 'circuit claims ammeter readout');
+  const { undoFreeLab, duplicateSelected, freeLabKey, focusedReadout } = await import('../js/lab/free-lab.js');
+  free.items = [{ id: 'a', equip: 'candle', x: 200, y: 180 }];
+  free.selectedId = 'a';
+  free.history = [];
+  assert(duplicateSelected(free) && free.items.length === 2, 'canvas can duplicate selected gear');
+  assert(undoFreeLab(free) && free.items.length === 1, 'canvas undo restores prior bench');
+  free.selectedId = 'a';
+  const nudged = freeLabKey({ key: 'ArrowRight', shiftKey: false, metaKey: false, ctrlKey: false }, free);
+  assert(nudged.changed && free.items[0].x > 200, 'arrow key nudges selected gear');
+  assert(focusedReadout(mixed, 0).length >= 1, 'focused readout returns active group rows');
+  assert(appJs.includes('freeLabKey') && appJs.includes('focusedReadout'), 'app wires canvas focus/undo keys');
 }
 assert(appJs.includes("parts[0] === 'lab'") && appJs.includes('enterFreeLab'), 'app wires #/lab free canvas');
 assert(appJs.includes('enterPlacement') && appJs.includes("=== 'setup'") && appJs.includes('inPlacementMode'), 'app wires separate placement mode');

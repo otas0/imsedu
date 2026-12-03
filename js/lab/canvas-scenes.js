@@ -435,6 +435,7 @@ function sceneConvexLens(items, lang) {
   const obj = one(items, 'candle');
   if (!lens || !obj) return null;
   const screen = one(items, 'screen');
+  const rail = one(items, 'opticalRail');
   const u = Math.max(2, Math.abs(obj.x - lens.x) / PX_PER_CM);
   const f = 12;
   const image = thinLens({ u, f, h: 6 });
@@ -448,10 +449,14 @@ function sceneConvexLens(items, lang) {
     readout: [
       ro('u', '物距 u', `${u.toFixed(1)} cm`),
       ro('f', '焦距 f', `${f} cm`),
+      ...(rail ? [ro('Rail', '光具座', L(lang, '已对齐光轴', 'on optical axis'))] : []),
     ],
     draw(ctx, live) {
-      // Optical axis + focal marks (always).
-      dashLine(ctx, Math.min(obj.x, lens.x) - 40, lens.y, Math.max(obj.x, lens.x) + 80, lens.y, MUTED, 1);
+      // Optical axis: prefer the rail when present.
+      const axisY = rail ? rail.y : lens.y;
+      const axisL = rail ? rail.x - 70 : Math.min(obj.x, lens.x) - 40;
+      const axisR = rail ? rail.x + 70 : Math.max(obj.x, lens.x) + 80;
+      dashLine(ctx, axisL, axisY, axisR, axisY, MUTED, 1);
       dashLine(ctx, lens.x - f * PX_PER_CM, lens.y - 8, lens.x - f * PX_PER_CM, lens.y + 8, MUTED, 1);
       dashLine(ctx, lens.x + f * PX_PER_CM, lens.y - 8, lens.x + f * PX_PER_CM, lens.y + 8, MUTED, 1);
       label(ctx, 'F', lens.x - f * PX_PER_CM, lens.y + 18, MUTED, 10, 'center');
@@ -1122,13 +1127,25 @@ function sceneCircuit(items, lang) {
   const lamp = one(items, 'lamp');
   if (!cell || !lamp) return null;
   const sw = one(items, 'switch');
-  // Open if switch is far from the cell–lamp path midpoint (drag switch away to break).
   const midX = (cell.x + lamp.x) / 2;
   const midY = (cell.y + lamp.y) / 2;
   const open = sw ? Math.hypot(sw.x - midX, sw.y - midY) > 90 : false;
   const R = one(items, 'resistor') || one(items, 'rheostat');
-  const Rval = R ? (R.equip === 'rheostat' ? 15 : 10) : 5;
-  const I = open ? 0 : 3 / (0.5 + Rval);
+  const ammeter = one(items, 'ammeter');
+  const voltmeter = one(items, 'voltmeter');
+  const wires = many(items, 'wire');
+  // Ohm teaching: E ≈ 3 V; lamp ~5 Ω; rheostat R from position along the branch.
+  const Elamp = 5;
+  let Rextra = 0;
+  if (R?.equip === 'resistor') Rextra = 10;
+  if (R?.equip === 'rheostat') {
+    Rextra = Math.max(2, Math.min(25, 2 + Math.abs(R.x - cell.x) / 12));
+  }
+  const Rtot = Elamp + Rextra + 0.5;
+  const E = 3;
+  const I = open ? 0 : E / Rtot;
+  const Vlamp = I * Elamp;
+  const VR = I * Rextra;
   return {
     kind: 'circuit',
     simId: 'circuit',
@@ -1139,29 +1156,38 @@ function sceneCircuit(items, lang) {
     readout: [
       ro('Path', '通路', open ? L(lang, '断路', 'open') : L(lang, '通路', 'closed')),
       ro('Lamp', '灯', open ? L(lang, '灭', 'off') : L(lang, '亮', 'on')),
-      ro('I', '电流', `${I.toFixed(2)} A`),
-      ...(R ? [ro('R', '电阻', `${Rval} Ω`)] : []),
+      ro('I', '电流 I', `${I.toFixed(2)} A`),
+      ro('V_lamp', '灯两端电压', `${Vlamp.toFixed(2)} V`),
+      ...(R ? [ro('R', '外电阻 R', `${Rextra.toFixed(1)} Ω`), ro('V_R', '电阻电压', `${VR.toFixed(2)} V`)] : []),
+      ...(ammeter ? [ro('Ammeter', '电流表', `${I.toFixed(2)} A`)] : []),
+      ...(voltmeter ? [ro('Voltmeter', '电压表（灯）', `${Vlamp.toFixed(2)} V`)] : []),
     ],
     draw(ctx, live) {
+      const nodes = [cell];
+      if (sw) nodes.push(sw);
+      if (R) nodes.push(R);
+      if (ammeter) nodes.push(ammeter);
+      nodes.push(lamp);
+      for (const w of wires.slice(0, 3)) nodes.push(w);
       ctx.save();
       ctx.strokeStyle = open ? MUTED : '#1e6b3a';
       ctx.lineWidth = open ? 1.6 : 2.4;
       ctx.setLineDash(open ? [5, 4] : []);
       ctx.beginPath();
-      ctx.moveTo(cell.x, cell.y);
-      if (sw) ctx.lineTo(sw.x, sw.y);
-      if (R) ctx.lineTo(R.x, R.y);
-      ctx.lineTo(lamp.x, lamp.y);
-      ctx.lineTo(cell.x, cell.y + 28);
+      ctx.moveTo(nodes[0].x, nodes[0].y);
+      for (let i = 1; i < nodes.length; i += 1) ctx.lineTo(nodes[i].x, nodes[i].y);
+      ctx.lineTo(cell.x, cell.y + 30);
       ctx.lineTo(cell.x, cell.y);
       ctx.stroke();
       ctx.restore();
-      if (!open) {
-        // Current sense marks along the wire (teaching: closed path carries I).
-        arrow(ctx, cell.x + 8, cell.y - 16, cell.x + 40, cell.y - 16, RAY, 1.6);
+      if (!open) arrow(ctx, cell.x + 8, cell.y - 16, cell.x + 40, cell.y - 16, RAY, 1.6);
+      if (ammeter) label(ctx, `${I.toFixed(2)} A`, ammeter.x, ammeter.y - 22, SEC, 11, 'center');
+      if (voltmeter) {
+        dashLine(ctx, voltmeter.x, voltmeter.y, lamp.x, lamp.y, MUTED, 1.2);
+        label(ctx, `${Vlamp.toFixed(2)} V`, voltmeter.x, voltmeter.y - 22, RAY2, 11, 'center');
       }
       if (live) {
-        label(ctx, open ? L(lang, '断路', 'open') : `I=${I.toFixed(2)} A`, (cell.x + lamp.x) / 2, Math.min(cell.y, lamp.y) - 28, open ? MUTED : '#1e6b3a', 11, 'center');
+        label(ctx, open ? L(lang, '断路', 'open') : `I=${I.toFixed(2)} A · V=${Vlamp.toFixed(2)} V`, (cell.x + lamp.x) / 2, Math.min(cell.y, lamp.y) - 28, open ? MUTED : '#1e6b3a', 11, 'center');
       }
     },
   };
@@ -1217,24 +1243,37 @@ function claimIds(kind, items) {
       return ids(one(items, 'glassPlate'), near(one(items, 'glassPlate'), many(items, 'candle'), 220)[0]);
     case 'convex-lens': {
       const lens = one(items, 'convexLens');
-      return ids(lens, near(lens, many(items, 'candle'), 220)[0], near(lens, many(items, 'screen'), 220)[0]);
+      return ids(
+        lens,
+        near(lens, many(items, 'candle'), 220)[0],
+        near(lens, many(items, 'screen'), 220)[0],
+        near(lens, many(items, 'opticalRail'), 120)[0],
+      );
+    }
+    case 'pinhole': {
+      const hole = one(items, 'pinholeCard');
+      return ids(
+        hole,
+        near(hole, many(items, 'candle'), 220)[0],
+        near(hole, many(items, 'screen'), 220)[0],
+        near(hole, many(items, 'opticalRail'), 120)[0],
+      );
     }
     case 'vision': {
       const lens = one(items, 'concaveLens');
       return ids(lens, near(lens, many(items, 'candle'), 220)[0]);
     }
-    case 'pinhole': {
-      const hole = one(items, 'pinholeCard');
-      return ids(hole, near(hole, many(items, 'candle'), 220)[0], near(hole, many(items, 'screen'), 220)[0]);
-    }
     case 'circuit': {
       const cell = one(items, 'cell');
       return ids(
         cell,
-        near(cell, many(items, 'lamp'), 260)[0] || one(items, 'lamp'),
-        near(cell, many(items, 'switch'), 260)[0],
-        near(cell, many(items, 'resistor'), 260)[0],
-        near(cell, many(items, 'rheostat'), 260)[0],
+        near(cell, many(items, 'lamp'), 280)[0] || one(items, 'lamp'),
+        near(cell, many(items, 'switch'), 280)[0],
+        near(cell, many(items, 'resistor'), 280)[0],
+        near(cell, many(items, 'rheostat'), 280)[0],
+        near(cell, many(items, 'ammeter'), 280)[0],
+        near(cell, many(items, 'voltmeter'), 280)[0],
+        ...near(cell, many(items, 'wire'), 300).slice(0, 3),
       );
     }
     case 'lever': {
@@ -1402,15 +1441,20 @@ function composeScenes(scenes, lang) {
     probes: scenes.find((s) => s.probes?.aim)?.probes || null,
     reflection: scenes.find((s) => s.reflection)?.reflection || null,
     used: scenes.flatMap((s) => s.used || []),
+    focusIdx: 0,
     readout: scenes.flatMap((s, i) => [
       ro('Group', `组 ${i + 1}`, lang === 'en' ? s.title.en : s.title.zh),
       ...(s.readout || []),
     ]),
     draw(ctx, live) {
-      for (const s of scenes) {
+      const focus = Number.isInteger(this.focusIdx) ? this.focusIdx : 0;
+      scenes.forEach((s, i) => {
+        ctx.save();
+        if (i !== focus) ctx.globalAlpha = 0.38;
         if (s.ghost) drawGhost(ctx, s.ghost, lang);
-        s.draw?.(ctx, live, lang);
-      }
+        s.draw?.(ctx, live && i === focus, lang);
+        ctx.restore();
+      });
     },
   };
 }
@@ -1478,14 +1522,36 @@ export function drawGhost(ctx, ghost, lang) {
   ctx.restore();
 }
 
-export function drawSceneOverlay(ctx, scene, live, lang) {
+export function drawSceneOverlay(ctx, scene, live, lang, focusIdx = null) {
   if (!scene) return;
   if (scene.kind === 'mixed') {
+    if (focusIdx != null) scene.focusIdx = focusIdx;
     scene.draw?.(ctx, live, lang);
     return;
   }
   if (scene.ghost) drawGhost(ctx, scene.ghost, lang);
   scene.draw?.(ctx, live, lang);
+}
+
+/** Which mixed-scene group owns this item id (or -1). */
+export function sceneIndexForItem(scene, itemId) {
+  if (!scene || !itemId) return -1;
+  if (scene.kind === 'mixed' && Array.isArray(scene.scenes)) {
+    return scene.scenes.findIndex((s) => (s.used || []).includes(itemId));
+  }
+  if ((scene.used || []).includes(itemId)) return 0;
+  return -1;
+}
+
+/** Readouts for the focused group (or all if unfocused single scene). */
+export function focusedReadout(scene, focusIdx = 0) {
+  if (!scene) return [];
+  if (scene.kind === 'mixed' && Array.isArray(scene.scenes)) {
+    const i = Math.max(0, Math.min(scene.scenes.length - 1, focusIdx || 0));
+    const s = scene.scenes[i];
+    return s?.readout || [];
+  }
+  return scene.readout || [];
 }
 
 /** Hit-test synthetic aim probe for reflection/refraction. */

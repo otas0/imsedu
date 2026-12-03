@@ -557,8 +557,9 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
   }
 }
 assert(appJs.includes("parts[0] === 'lab'") && appJs.includes('enterFreeLab'), 'app wires #/lab free canvas');
-assert(appJs.includes('needsGuidedSetup') && appJs.includes('drawGuidedBench'), 'app gates Experiment on guided setup');
-assert(appJs.includes('ensureFreeLabButton'), 'app mounts free-lab entry in chrome');
+assert(appJs.includes('enterPlacement') && appJs.includes("=== 'setup'") && appJs.includes('inPlacementMode'), 'app wires separate placement mode');
+assert(appJs.includes('drawGuidedBench') && !appJs.includes('needsGuidedSetup'), 'placement is not gated inside Experiment');
+assert(appJs.includes('ensureLabChromeButtons') && appJs.includes("id = 'placement'"), 'app mounts placement chrome button');
 assert(appJs.includes('freeLabScroll'), 'app wires free-lab toolbar wheel scroll');
 assert(!indexHtml.includes('immspfee-education-logo'), 'index has no education logo asset');
 assert(!/class="brand"/.test(indexHtml), 'header has no brand cell');
@@ -586,6 +587,7 @@ assert(!/ready:\s*'Ready'/.test(i18nJs), 'i18n has no Ready chip string');
 assert(!/exam:\s*'Exam'/.test(i18nJs), 'i18n has no Exam chip string');
 assert(i18nJs.includes('simLoading') && i18nJs.includes('simLoadFail'), 'i18n loading / fail strings');
 assert(i18nJs.includes("freeLab: 'Free lab'") && i18nJs.includes("freeLab: '自由实验室'"), 'freeLab EN/ZH');
+assert(i18nJs.includes("placement: 'Place gear'") && i18nJs.includes("placement: '摆放'"), 'placement EN/ZH');
 assert(i18nJs.includes('guidedSetup') && i18nJs.includes('guidedReset'), 'guided setup i18n');
 const curriculaIndex = readFileSync(new URL('../js/curricula/index.js', import.meta.url), 'utf8');
 assert(curriculaIndex.includes('?v=__BUILD__'), 'curricula entry imports use stamped bust');

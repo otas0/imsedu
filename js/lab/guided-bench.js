@@ -70,7 +70,7 @@ export function drawGuidedBench(ctx, w, h, state, lang) {
   ctx.font = '12px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
   ctx.fillText(
     state.complete
-      ? L(lang, '器材已就位 — 实验可运行', 'Setup complete — experiment unlocked')
+      ? L(lang, '器材已就位', 'Setup complete')
       : L(lang, '把下方器材拖入虚线标记位', 'Drag tray gear into the dashed slots'),
     16,
     42,

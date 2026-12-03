@@ -27,6 +27,7 @@ import {
   guidedPointer,
   resetGuidedState,
 } from './lab/guided-bench.js?v=__BUILD__';
+import { guidedLayoutFor } from './lab/guided-layouts.js?v=__BUILD__';
 import {
   createFreeLabState,
   drawFreeLab,
@@ -145,7 +146,9 @@ let experimentExpand = false;
 /** Global free-lab canvas (`#/lab`); junior gear only. */
 let freeLabMode = false;
 let freeLabState = createFreeLabState();
-/** Guided Experiment slot-drag state (null when sim has no layout). */
+/** Lesson equipment placement (`…/setup`); separate from Experiment. */
+let placementMode = false;
+/** Guided slot-drag state (null when sim has no layout). */
 let guidedState = null;
 let params = {};
 let ui = { drag: null, wrong: false };
@@ -160,18 +163,26 @@ let loadToken = 0;
 /** null = idle/ready; string sim id = getSim in flight (do not paint false “failed”). */
 let loadingSim = null;
 
-function needsGuidedSetup() {
-  return !freeLabMode && track === 'experiment' && guidedState && !guidedState.complete;
+function inPlacementMode() {
+  return placementMode && !freeLabMode && !!guidedState;
 }
 
 function ensureGuidedForSim(simId) {
-  if (!simId) {
+  if (!simId || !guidedLayoutFor(simId)) {
     guidedState = null;
     return;
   }
   if (!guidedState || guidedState.simId !== simId) {
     guidedState = createGuidedState(simId);
   }
+}
+
+function currentSimId() {
+  return lesson()?.sim || null;
+}
+
+function lessonHasPlacement() {
+  return !!guidedLayoutFor(currentSimId());
 }
 
 function passedMap() {
@@ -213,16 +224,23 @@ function parseHash() {
   const parts = raw.split('/').filter(Boolean);
   if (parts[0] === 'lab') {
     freeLabMode = true;
+    placementMode = false;
     return;
   }
   freeLabMode = false;
   if (parts[0] && BOOKS.some((b) => b.id === parts[0])) bookId = parts[0];
   if (parts[1] && findLesson(bookId, parts[1])) lessonId = parts[1];
-  if (parts[2] === 'experiment') {
+  if (parts[2] === 'setup') {
+    placementMode = true;
+  } else if (parts[2] === 'experiment') {
+    placementMode = false;
     track = 'experiment';
   } else if (parts[2] && PHASES.includes(parts[2])) {
+    placementMode = false;
     track = 'theory';
     phase = parts[2];
+  } else {
+    placementMode = false;
   }
 }
 
@@ -234,11 +252,24 @@ function writeHash() {
     document.documentElement.dataset.phase = 'lab';
     document.documentElement.dataset.track = 'lab';
     document.documentElement.dataset.freeLab = '1';
+    delete document.documentElement.dataset.placement;
     experimentExpand = false;
     syncExperimentExpand();
     return;
   }
   delete document.documentElement.dataset.freeLab;
+  if (placementMode) {
+    const next = `#/${bookId}/${lessonId}/setup`;
+    if (location.hash !== next) history.replaceState(null, '', next);
+    localStorage.setItem(ROUTE_KEY, next);
+    document.documentElement.dataset.phase = 'setup';
+    document.documentElement.dataset.track = 'setup';
+    document.documentElement.dataset.placement = '1';
+    experimentExpand = false;
+    syncExperimentExpand();
+    return;
+  }
+  delete document.documentElement.dataset.placement;
   const leaf = track === 'experiment' ? 'experiment' : phase;
   const next = `#/${bookId}/${lessonId}/${leaf}`;
   if (location.hash !== next) history.replaceState(null, '', next);
@@ -252,6 +283,7 @@ function writeHash() {
 
 function enterFreeLab() {
   freeLabMode = true;
+  placementMode = false;
   playing = false;
   ui.drag = null;
   if (guidedState) guidedState.drag = null;
@@ -262,6 +294,26 @@ function enterFreeLab() {
 function exitFreeLab() {
   freeLabMode = false;
   loadLesson(lessonId, track === 'experiment' ? 'experiment' : phase);
+}
+
+function enterPlacement() {
+  if (!lessonHasPlacement()) return;
+  freeLabMode = false;
+  placementMode = true;
+  playing = false;
+  ui.drag = null;
+  ensureGuidedForSim(currentSimId());
+  writeHash();
+  render();
+  draw();
+}
+
+function exitPlacement() {
+  placementMode = false;
+  if (guidedState) guidedState.drag = null;
+  writeHash();
+  render();
+  draw();
 }
 
 function syncTopBarHeight() {
@@ -284,10 +336,14 @@ async function loadLesson(nextId, nextPhase) {
   const token = ++loadToken;
   freeLabMode = false;
   lessonId = nextId;
-  if (nextPhase === 'experiment') {
+  if (nextPhase === 'setup') {
+    placementMode = true;
+  } else if (nextPhase === 'experiment') {
+    placementMode = false;
     track = 'experiment';
     phase = 'introduce';
   } else {
+    placementMode = false;
     track = 'theory';
     phase = nextPhase || 'introduce';
   }
@@ -299,7 +355,7 @@ async function loadLesson(nextId, nextPhase) {
   playing = false;
   picks = {};
   marked = false;
-  guidedState = createGuidedState(wanted);
+  guidedState = placementMode ? createGuidedState(wanted) : null;
   writeHash();
   render();
   if (!wanted) {
@@ -395,7 +451,7 @@ function draw() {
     paintFreeLabReadouts();
     return;
   }
-  if (needsGuidedSetup()) {
+  if (inPlacementMode()) {
     drawGuidedBench(ctx, w, h, guidedState, lang);
     paintGuidedReadouts();
     return;
@@ -431,13 +487,13 @@ function paintGuidedReadouts() {
   host.replaceChildren();
   const title = document.createElement('p');
   title.className = 'readout-kicker';
-  title.textContent = t(lang, 'guidedSetup');
+  title.textContent = t(lang, 'placement');
   host.appendChild(title);
   const rowEl = document.createElement('div');
   const k = document.createElement('span');
-  k.textContent = t(lang, 'guidedHint');
+  k.textContent = t(lang, 'guidedSetup');
   const v = document.createElement('strong');
-  v.textContent = t(lang, 'guidedIncomplete');
+  v.textContent = guidedState?.complete ? t(lang, 'guidedReadyShort') : t(lang, 'guidedIncomplete');
   rowEl.append(k, v);
   host.appendChild(rowEl);
 }
@@ -576,7 +632,17 @@ function renderChrome() {
     }
   }
   document.getElementById('search').placeholder = t(lang, 'search');
-  ensureFreeLabButton();
+  ensureLabChromeButtons();
+  const placeBtn = document.getElementById('placement');
+  if (placeBtn) {
+    const canPlace = lessonHasPlacement();
+    placeBtn.textContent = t(lang, 'placement');
+    placeBtn.disabled = !canPlace && !placementMode;
+    placeBtn.hidden = false;
+    placeBtn.setAttribute('aria-pressed', placementMode ? 'true' : 'false');
+    placeBtn.classList.toggle('on', placementMode);
+    placeBtn.title = canPlace ? t(lang, 'placement') : t(lang, 'placementUnavailable');
+  }
   const freeBtn = document.getElementById('free-lab');
   if (freeBtn) {
     freeBtn.textContent = t(lang, 'freeLab');
@@ -589,21 +655,37 @@ function renderChrome() {
   if (swBtn) swBtn.textContent = t(lang, 'swReload');
 }
 
-function ensureFreeLabButton() {
-  if (document.getElementById('free-lab')) return;
+function ensureLabChromeButtons() {
   const langHost = document.querySelector('.lang');
   if (!langHost) return;
-  const freeBtn = document.createElement('button');
-  freeBtn.type = 'button';
-  freeBtn.id = 'free-lab';
-  freeBtn.className = 'free-lab-btn';
-  freeBtn.setAttribute('aria-pressed', 'false');
-  freeBtn.textContent = t(lang, 'freeLab');
-  freeBtn.addEventListener('click', () => {
-    if (freeLabMode) exitFreeLab();
-    else enterFreeLab();
-  });
-  langHost.prepend(freeBtn);
+  if (!document.getElementById('placement')) {
+    const placeBtn = document.createElement('button');
+    placeBtn.type = 'button';
+    placeBtn.id = 'placement';
+    placeBtn.className = 'free-lab-btn';
+    placeBtn.setAttribute('aria-pressed', 'false');
+    placeBtn.textContent = t(lang, 'placement');
+    placeBtn.addEventListener('click', () => {
+      if (placementMode) exitPlacement();
+      else enterPlacement();
+    });
+    langHost.prepend(placeBtn);
+  }
+  if (!document.getElementById('free-lab')) {
+    const freeBtn = document.createElement('button');
+    freeBtn.type = 'button';
+    freeBtn.id = 'free-lab';
+    freeBtn.className = 'free-lab-btn';
+    freeBtn.setAttribute('aria-pressed', 'false');
+    freeBtn.textContent = t(lang, 'freeLab');
+    freeBtn.addEventListener('click', () => {
+      if (freeLabMode) exitFreeLab();
+      else enterFreeLab();
+    });
+    const placeBtn = document.getElementById('placement');
+    if (placeBtn && placeBtn.nextSibling) langHost.insertBefore(freeBtn, placeBtn.nextSibling);
+    else langHost.prepend(freeBtn);
+  }
 }
 
 function readUniFolds() {
@@ -759,6 +841,42 @@ function renderTeach() {
     host.append(body, sourcesBlock());
     return;
   }
+  if (placementMode) {
+    const current = row();
+    const head = document.createElement('header');
+    const crumb = document.createElement('p');
+    crumb.className = 'crumb';
+    crumb.textContent = `${tx(lang, current.volume)} · ${t(lang, 'placement')}`;
+    const h = document.createElement('h2');
+    h.textContent = tx(lang, current.lesson.title);
+    head.append(crumb, h);
+    host.appendChild(head);
+    const body = document.createElement('div');
+    body.className = 'phase-body';
+    body.append(paragraph(
+      guidedState?.complete ? t(lang, 'guidedReady') : t(lang, 'guidedHint'),
+    ));
+    if (guidedState) {
+      const resetSetup = document.createElement('button');
+      resetSetup.type = 'button';
+      resetSetup.className = 'ghost';
+      resetSetup.textContent = t(lang, 'guidedReset');
+      resetSetup.addEventListener('click', () => {
+        guidedState = resetGuidedState(guidedState);
+        renderTeach();
+        draw();
+      });
+      body.appendChild(resetSetup);
+    }
+    const exit = document.createElement('button');
+    exit.type = 'button';
+    exit.className = 'primary';
+    exit.textContent = t(lang, 'placementExit');
+    exit.addEventListener('click', () => exitPlacement());
+    body.appendChild(exit);
+    host.append(body, sourcesBlock());
+    return;
+  }
   const current = row();
   const s = sim();
   const head = document.createElement('header');
@@ -812,13 +930,11 @@ function renderTeach() {
     btn.addEventListener('click', () => {
       const prev = phase;
       track = id;
+      placementMode = false;
       if (id === 'theory') {
         experimentExpand = false;
         clearWrongLeavingDebug(prev, phase, ui);
-      } else {
-        clearWrongLeavingDebug(prev, 'introduce', ui);
-        ensureGuidedForSim(current.lesson.sim);
-      }
+      } else clearWrongLeavingDebug(prev, 'introduce', ui);
       writeHash();
       renderTeach();
       draw();
@@ -846,6 +962,7 @@ function renderTeach() {
     const prev = phase;
     track = 'theory';
     phase = id;
+    placementMode = false;
     experimentExpand = false;
     clearWrongLeavingDebug(prev, id, ui);
     writeHash();
@@ -854,21 +971,6 @@ function renderTeach() {
   };
 
   if (track === 'experiment') {
-    if (guidedState) {
-      body.append(paragraph(
-        guidedState.complete ? t(lang, 'guidedReady') : t(lang, 'guidedHint'),
-      ));
-      const resetSetup = document.createElement('button');
-      resetSetup.type = 'button';
-      resetSetup.className = 'ghost';
-      resetSetup.textContent = t(lang, 'guidedReset');
-      resetSetup.addEventListener('click', () => {
-        guidedState = resetGuidedState(guidedState);
-        renderTeach();
-        draw();
-      });
-      body.appendChild(resetSetup);
-    }
     if (current.lesson.procedure) body.append(procedureBlock(current.lesson.procedure, current.lesson.sim));
     else body.append(paragraph(t(lang, 'experimentEmpty')));
     const back = document.createElement('button');
@@ -1235,7 +1337,7 @@ canvas.addEventListener('pointerdown', (ev) => {
     }
     return;
   }
-  if (needsGuidedSetup()) {
+  if (inPlacementMode()) {
     canvas.setPointerCapture(ev.pointerId);
     const { w, h } = cssSize();
     const r = guidedPointer(pointerEvent(ev), guidedState, w, h);
@@ -1260,7 +1362,7 @@ canvas.addEventListener('pointermove', (ev) => {
     if (r.changed) draw();
     return;
   }
-  if (needsGuidedSetup()) {
+  if (inPlacementMode()) {
     if (!guidedState.drag) return;
     const { w, h } = cssSize();
     const r = guidedPointer(pointerEvent(ev), guidedState, w, h);
@@ -1282,7 +1384,7 @@ canvas.addEventListener('pointerup', (ev) => {
     }
     return;
   }
-  if (needsGuidedSetup()) {
+  if (inPlacementMode()) {
     const wasIncomplete = !guidedState.complete;
     const { w, h } = cssSize();
     const r = guidedPointer(pointerEvent(ev), guidedState, w, h);
@@ -1314,11 +1416,19 @@ window.addEventListener('hashchange', () => {
     render();
     return;
   }
-  loadLesson(lessonId, phase);
+  if (placementMode) {
+    loadLesson(lessonId, 'setup');
+    return;
+  }
+  loadLesson(lessonId, track === 'experiment' ? 'experiment' : phase);
 });
 window.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape' && freeLabMode) {
     exitFreeLab();
+    return;
+  }
+  if (ev.key === 'Escape' && placementMode) {
+    exitPlacement();
     return;
   }
   if (ev.key !== 'Escape' || !experimentExpand) return;
@@ -1352,8 +1462,10 @@ if (!findLesson(bookId, lessonId)) {
 if (freeLabMode) {
   writeHash();
   render();
+} else if (placementMode) {
+  loadLesson(lessonId, 'setup');
 } else {
-  loadLesson(lessonId, phase);
+  loadLesson(lessonId, track === 'experiment' ? 'experiment' : phase);
 }
 requestAnimationFrame(tick);
 

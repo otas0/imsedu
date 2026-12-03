@@ -433,10 +433,16 @@ export const EQUIPMENT = {
   lamp: {
     id: 'lamp', group: 'circuits', w: 32, h: 32, tags: ['circuit'],
     label: (lang) => L(lang, '小灯泡', 'Lamp'),
-    draw: (ctx, x, y) => {
+    draw: (ctx, x, y, o = {}) => {
       ctx.save();
       ctx.translate(x, y);
-      ctx.fillStyle = PAPER;
+      if (o.lit) {
+        ctx.fillStyle = 'rgba(244, 196, 48, 0.35)';
+        ctx.beginPath();
+        ctx.arc(0, 0, 18, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = o.lit ? '#f4c430' : PAPER;
       ctx.strokeStyle = INK;
       ctx.lineWidth = 1.5;
       ctx.beginPath();

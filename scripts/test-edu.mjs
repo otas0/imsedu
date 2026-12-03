@@ -603,6 +603,21 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
   const scenesMod = readFileSync(new URL('../js/lab/canvas-scenes.js', import.meta.url), 'utf8');
   assert(scenesMod.includes('sceneReflection') && scenesMod.includes('sceneRefraction'), 'canvas-scenes owns reflection/refraction');
   assert(scenesMod.includes('snell(') && scenesMod.includes('reflectionLaw('), 'optics scenes call physics APIs');
+  free.items = [{ id: 'cell', equip: 'cell', x: 200, y: 200 }, { id: 'lamp', equip: 'lamp', x: 320, y: 200 }];
+  const circ = inferScene(free.items, 'zh');
+  assert(circ?.kind === 'circuit' && circ.lampOn && typeof circ.draw === 'function', 'circuit lights lamp and draws path');
+  free.items = [{ id: 'b', equip: 'block', x: 220, y: 200 }, { id: 'lev', equip: 'lever', x: 300, y: 220 }];
+  assert(typeof inferScene(free.items, 'zh')?.draw === 'function', 'lever scene draws force overlay');
+  free.drag = null;
+  free.items = [
+    { id: 'a', equip: 'candle', x: 200, y: 180 },
+    { id: 'm', equip: 'planeMirror', x: 320, y: 180 },
+  ];
+  freeLabPointer({ type: 'down', x: 200, y: 180 }, free, 640, 400);
+  freeLabPointer({ type: 'move', x: 210, y: 186 }, free, 640, 400);
+  freeLabPointer({ type: 'up', x: 210, y: 186 }, free, 640, 400);
+  const candle = free.items.find((e) => e.equip === 'candle');
+  assert(candle && Math.abs(candle.y - 180) <= 1, 'canvas snaps gear to peer height while dragging');
 }
 assert(appJs.includes("parts[0] === 'lab'") && appJs.includes('enterFreeLab'), 'app wires #/lab free canvas');
 assert(appJs.includes('enterPlacement') && appJs.includes("=== 'setup'") && appJs.includes('inPlacementMode'), 'app wires separate placement mode');

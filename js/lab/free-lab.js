@@ -40,14 +40,40 @@ export function createFreeLabState() {
     /** Inferred on-canvas scene (always computed). */
     scene: null,
     selectedId: null,
-    /** Show construction rays / measurement emphasis. */
+    /** Emphasize labels / construction marks on the active scene. */
     live: false,
     runBtn: null,
     /** Hit target for on-halo delete (×). */
     deleteBtn: null,
     /** Synthetic aim probe for lone mirror / glass (reflection & refraction). */
     probes: null,
+    /** Alignment guides while dragging. */
+    guides: null,
   };
+}
+
+const SNAP_PX = 10;
+
+/** Soft snap to peers / optical rail while dragging a placed piece. */
+function snapItem(state, it) {
+  const guides = [];
+  const rail = state.items.find((e) => e.equip === 'opticalRail' && e.id !== it.id);
+  if (rail && Math.abs(it.y - rail.y) <= SNAP_PX + 4) {
+    it.y = rail.y;
+    guides.push({ kind: 'h', y: rail.y });
+  }
+  for (const other of state.items) {
+    if (other.id === it.id) continue;
+    if (Math.abs(it.y - other.y) <= SNAP_PX) {
+      it.y = other.y;
+      guides.push({ kind: 'h', y: other.y });
+    }
+    if (Math.abs(it.x - other.x) <= SNAP_PX) {
+      it.x = other.x;
+      guides.push({ kind: 'v', x: other.x });
+    }
+  }
+  state.guides = guides.length ? guides : null;
 }
 
 /** @deprecated kept for callers that mapped into textbook sims */
@@ -191,6 +217,51 @@ function syncProbes(state, scene) {
   }
 }
 
+function drawEmptyTips(ctx, w, h, lang) {
+  const tips = [
+    { zh: '蜡烛 + 平面镜 → 虚像与反射', en: 'Candle + mirror → image & reflection' },
+    { zh: '蜡烛 + 玻璃板 → 折射 / 斯涅尔', en: 'Candle + glass → Snell refraction' },
+    { zh: '电源 + 灯泡 → 通路亮灯', en: 'Cell + lamp → closed path lights' },
+  ];
+  const x0 = TOOLBAR_W + 28;
+  const y0 = h * 0.38;
+  ctx.fillStyle = MUTED;
+  ctx.font = '13px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(L(lang, '从左侧拖入器材开始实验：', 'Drag gear from the left to begin:'), x0, y0 - 18);
+  tips.forEach((tip, i) => {
+    const y = y0 + i * 34;
+    ctx.fillStyle = 'rgba(29,78,137,0.08)';
+    ctx.fillRect(x0, y, Math.min(360, w - TOOLBAR_W - 60), 28);
+    ctx.strokeStyle = 'rgba(29,78,137,0.28)';
+    ctx.strokeRect(x0 + 0.5, y + 0.5, Math.min(360, w - TOOLBAR_W - 60) - 1, 27);
+    ctx.fillStyle = SEC;
+    ctx.font = '12px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(L(lang, tip.zh, tip.en), x0 + 12, y + 14);
+  });
+}
+
+function drawGuides(ctx, guides, w, h) {
+  if (!guides?.length) return;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(45,112,179,0.55)';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4, 4]);
+  for (const g of guides) {
+    ctx.beginPath();
+    if (g.kind === 'h') {
+      ctx.moveTo(TOOLBAR_W + 8, g.y);
+      ctx.lineTo(w - 8, g.y);
+    } else {
+      ctx.moveTo(g.x, 48);
+      ctx.lineTo(g.x, h - 56);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function drawStatusBar(ctx, w, h, state, lang) {
   const scene = state.scene;
   const match = state.match;
@@ -198,29 +269,49 @@ function drawStatusBar(ctx, w, h, state, lang) {
     state.runBtn = null;
     return;
   }
-  const barY = h - 48;
+  const barY = h - 52;
   const barX = TOOLBAR_W + 12;
   const barW = w - TOOLBAR_W - 24;
   const title = scene?.title || match?.title;
   ctx.fillStyle = scene ? 'rgba(30,107,58,0.10)' : 'rgba(29,78,137,0.12)';
-  ctx.fillRect(barX, barY, barW, 36);
+  ctx.fillRect(barX, barY, barW, 40);
   ctx.strokeStyle = scene ? '#1e6b3a' : SEC;
   ctx.lineWidth = 1.2;
-  ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, 35);
+  ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, 39);
+
+  const btnW = lang === 'zh' ? 88 : 108;
+  const btnH = 26;
+  const btnX = barX + barW - btnW - 8;
+  const btnY = barY + 7;
 
   ctx.fillStyle = scene ? '#1e6b3a' : SEC;
-  ctx.font = '12px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
+  ctx.font = 'bold 12px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   const tip = scene
-    ? L(lang, `${title.zh} · 拖动器材可编辑`, `${title.en} · drag gear to edit`)
+    ? L(lang, title.zh, title.en)
     : L(lang, `可做：${title.zh}`, `Ready: ${title.en}`);
-  ctx.fillText(tip, barX + 12, barY + 18);
+  ctx.fillText(tip, barX + 12, barY + 13);
 
-  const btnW = lang === 'zh' ? 88 : 100;
-  const btnH = 26;
-  const btnX = barX + barW - btnW - 8;
-  const btnY = barY + 5;
+  // Compact equation chips from the active scene.
+  if (scene?.readout?.length) {
+    ctx.font = '11px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
+    ctx.fillStyle = MUTED;
+    let chipX = barX + 12;
+    const maxChipX = btnX - 12;
+    for (const row of scene.readout.slice(0, 3)) {
+      const key = lang === 'en' ? row.en : row.zh;
+      const text = `${key} ${row.value}`;
+      const tw = ctx.measureText(text).width + 14;
+      if (chipX + tw > maxChipX) break;
+      ctx.fillStyle = 'rgba(255,255,255,0.65)';
+      ctx.fillRect(chipX, barY + 22, tw, 14);
+      ctx.fillStyle = INK;
+      ctx.fillText(text, chipX + 6, barY + 29);
+      chipX += tw + 6;
+    }
+  }
+
   const on = !!state.live;
   ctx.fillStyle = on ? PAPER : SEC;
   ctx.strokeStyle = on ? '#1e6b3a' : SEC;
@@ -230,7 +321,7 @@ function drawStatusBar(ctx, w, h, state, lang) {
   ctx.font = 'bold 12px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
   ctx.textAlign = 'center';
   ctx.fillText(
-    on ? L(lang, '隐藏光线', 'Hide rays') : L(lang, '开始实验', 'Run experiment'),
+    on ? L(lang, '收起标注', 'Hide labels') : L(lang, '展开标注', 'Show labels'),
     btnX + btnW / 2,
     btnY + btnH / 2 + 0.5,
   );
@@ -240,6 +331,24 @@ function drawStatusBar(ctx, w, h, state, lang) {
 export function drawFreeLab(ctx, w, h, state, lang) {
   ctx.fillStyle = BENCH;
   ctx.fillRect(0, 0, w, h);
+
+  // Soft alignment grid on the work area (not decorative physics).
+  ctx.save();
+  ctx.strokeStyle = 'rgba(94,88,78,0.08)';
+  ctx.lineWidth = 1;
+  for (let x = TOOLBAR_W + 24; x < w - 12; x += 24) {
+    ctx.beginPath();
+    ctx.moveTo(x, 52);
+    ctx.lineTo(x, h - 56);
+    ctx.stroke();
+  }
+  for (let y = 60; y < h - 56; y += 24) {
+    ctx.beginPath();
+    ctx.moveTo(TOOLBAR_W + 12, y);
+    ctx.lineTo(w - 12, y);
+    ctx.stroke();
+  }
+  ctx.restore();
 
   // Bench table.
   ctx.fillStyle = '#f7f1e6';
@@ -263,11 +372,18 @@ export function drawFreeLab(ctx, w, h, state, lang) {
   state.match = detectAssembly(state.items);
   state.deleteBtn = null;
 
+  drawGuides(ctx, state.guides, w, h);
   drawSceneOverlay(ctx, state.scene, state.live, lang);
+
+  if (!state.items.length && !state.drag) drawEmptyTips(ctx, w, h, lang);
 
   for (const it of state.items) {
     if (it.id === state.selectedId) drawSelectionHalo(ctx, it, state);
-    drawEquipment(ctx, it.equip, it.x, it.y, { lit: it.equip === 'candle' });
+    const opts = {
+      lit: it.equip === 'candle' || (it.equip === 'lamp' && !!state.scene?.lampOn),
+    };
+    if (it.equip === 'switch') opts.closed = !!state.scene?.switchClosed;
+    drawEquipment(ctx, it.equip, it.x, it.y, opts);
   }
 
   ctx.fillStyle = INK;
@@ -280,8 +396,8 @@ export function drawFreeLab(ctx, w, h, state, lang) {
   ctx.fillText(
     L(
       lang,
-      '拖入器材即在台面仿真；点选后可删除。反射/折射可拖入射点',
-      'Place gear to simulate on the bench; select to delete. Drag aim for reflection/refraction',
+      '拖入即仿真 · 对齐会吸附 · 点选可删 · 反射/折射可拖入射点',
+      'Place to simulate · snap while dragging · select to delete · drag aim for reflection/refraction',
     ),
     TOOLBAR_W + 16,
     40,
@@ -439,6 +555,7 @@ export function freeLabPointer(ev, state, w, h) {
       if (it) {
         it.x = x;
         it.y = y;
+        snapItem(state, it);
       }
     }
     return { consumed: true, changed: true };
@@ -447,6 +564,7 @@ export function freeLabPointer(ev, state, w, h) {
   if (type === 'up' && state.drag) {
     const drag = state.drag;
     state.drag = null;
+    state.guides = null;
     if (drag.aim) {
       if (!state.probes) state.probes = {};
       state.probes.aim = { x, y, synthetic: true };
@@ -455,7 +573,10 @@ export function freeLabPointer(ev, state, w, h) {
     if (drag.fromToolbar) {
       if (x > TOOLBAR_W + 8) {
         const id = uid();
-        state.items.push({ id, equip: drag.equip, x, y });
+        const placed = { id, equip: drag.equip, x, y };
+        state.items.push(placed);
+        snapItem(state, placed);
+        state.guides = null;
         state.selectedId = id;
         state.probes = null;
       }
@@ -471,6 +592,8 @@ export function freeLabPointer(ev, state, w, h) {
         } else {
           it.x = x;
           it.y = y;
+          snapItem(state, it);
+          state.guides = null;
         }
       }
       return { consumed: true, changed: true };
@@ -502,6 +625,7 @@ export function clearFreeLab(state) {
   state.runBtn = null;
   state.deleteBtn = null;
   state.probes = null;
+  state.guides = null;
 }
 
 export function stopCanvasLive(state) {

@@ -230,14 +230,14 @@ function sceneReflection(items, lang, probes) {
         ctx.restore();
         label(ctx, L(lang, '入射点（可拖）', 'aim (drag)'), src.x, src.y - 14, RAY, 10, 'center');
       }
-      if (live) {
-        angleArc(ctx, hx, hy, -Math.PI / 2, -Math.PI / 2 + (faceLeft ? 1 : -1) * (law.theta * Math.PI / 180), 28, RAY);
-        label(ctx, `θᵢ=${law.theta.toFixed(0)}°`, hx - nx * 36, hy - 22, RAY, 11, 'center');
-        label(ctx, `θᵣ=${law.thetaR.toFixed(0)}°`, hx + nx * 36, hy - 22, RAY2, 11, 'center');
-        label(ctx, 'θᵢ = θᵣ', hx, hy + 40, SEC, 12, 'center');
-      }
+      // Angle marks always (equation-backed); law chip when live.
+      const arcR = live ? 30 : 22;
+      angleArc(ctx, hx, hy, -Math.PI / 2, -Math.PI / 2 + (faceLeft ? 1 : -1) * (law.theta * Math.PI / 180), arcR, RAY);
+      angleArc(ctx, hx, hy, -Math.PI / 2, -Math.PI / 2 + (faceLeft ? -1 : 1) * (law.thetaR * Math.PI / 180), arcR - 4, RAY2);
+      label(ctx, `θᵢ=${law.theta.toFixed(0)}°`, hx - nx * 36, hy - 22, RAY, 11, 'center');
+      label(ctx, `θᵣ=${law.thetaR.toFixed(0)}°`, hx + nx * 36, hy - 22, RAY2, 11, 'center');
+      if (live) label(ctx, 'θᵢ = θᵣ', hx, hy + 40, SEC, 12, 'center');
     },
-
     readout: [
       ro('θᵢ (from normal)', '入射角 θᵢ', `${law.theta.toFixed(1)}°`),
       ro('θᵣ (from normal)', '反射角 θᵣ', `${law.thetaR.toFixed(1)}°`),
@@ -351,10 +351,11 @@ function sceneRefraction(items, lang, probes) {
         ctx.stroke();
         ctx.restore();
         arrow(ctx, pathInside.x2, pathInside.y2, exit.x, exit.y, RAY2, 2.4);
+        label(ctx, `θ₁=${theta1.toFixed(0)}°`, enterX - 28, hy - 18, RAY, 11, 'center');
+        label(ctx, `θ₂=${into.theta2.toFixed(0)}°`, (enterX + exitX) / 2, (hy + pathInside.y2) / 2 - 12, '#2a6a4b', 11, 'center');
+        label(ctx, `θ₃=${exit.theta.toFixed(0)}°`, exit.x, exit.y - 12, RAY2, 11, 'center');
         if (live) {
-          label(ctx, `θ₁=${theta1.toFixed(0)}°`, enterX - 28, hy - 18, RAY, 11, 'center');
-          label(ctx, `θ₂=${into.theta2.toFixed(0)}°`, (enterX + exitX) / 2, (hy + pathInside.y2) / 2 - 12, '#2a6a4b', 11, 'center');
-          label(ctx, `θ₃=${exit.theta.toFixed(0)}°`, exit.x, exit.y - 12, RAY2, 11, 'center');
+          label(ctx, 'n₁sinθ₁ = n₂sinθ₂', glass.x, glass.y + 52, SEC, 11, 'center');
         }
       }
     },
@@ -449,16 +450,26 @@ function sceneConvexLens(items, lang) {
       ro('f', '焦距 f', `${f} cm`),
     ],
     draw(ctx, live) {
-      // Focal marks
+      // Optical axis + focal marks (always).
+      dashLine(ctx, Math.min(obj.x, lens.x) - 40, lens.y, Math.max(obj.x, lens.x) + 80, lens.y, MUTED, 1);
       dashLine(ctx, lens.x - f * PX_PER_CM, lens.y - 8, lens.x - f * PX_PER_CM, lens.y + 8, MUTED, 1);
       dashLine(ctx, lens.x + f * PX_PER_CM, lens.y - 8, lens.x + f * PX_PER_CM, lens.y + 8, MUTED, 1);
       label(ctx, 'F', lens.x - f * PX_PER_CM, lens.y + 18, MUTED, 10, 'center');
       label(ctx, 'F', lens.x + f * PX_PER_CM, lens.y + 18, MUTED, 10, 'center');
-      if (live && Number.isFinite(image.v)) {
+      if (Number.isFinite(image.v)) {
         const side = Math.sign(lens.x - obj.x || 1);
         const ix = lens.x + side * image.v * PX_PER_CM;
+        const iy = obj.y - 20 + (image.orient === 'inverted' ? 40 : 0);
+        // Parallel ray → through F′
         arrow(ctx, obj.x, obj.y - 20, lens.x, obj.y - 20, RAY, 1.6);
-        arrow(ctx, lens.x, obj.y - 20, ix, obj.y - 20 + (image.orient === 'inverted' ? 40 : 0), RAY2, 1.6);
+        arrow(ctx, lens.x, obj.y - 20, ix, iy, RAY2, 1.6);
+        // Ray through optical center
+        arrow(ctx, obj.x, obj.y, lens.x, lens.y, RAY, 1.3);
+        dashLine(ctx, lens.x, lens.y, ix, obj.y + (image.orient === 'inverted' ? 20 : 0), GHOST, 1.2);
+        if (live) {
+          label(ctx, `u=${u.toFixed(1)}`, (obj.x + lens.x) / 2, lens.y + 28, MUTED, 10, 'center');
+          label(ctx, `v=${image.v.toFixed(1)}`, (lens.x + ix) / 2, lens.y - 28, MUTED, 10, 'center');
+        }
       }
     },
   };
@@ -582,6 +593,21 @@ function sceneLever(items, lang) {
         ? L(lang, '力矩平衡', 'moments balance')
         : L(lang, tip === 'cw' ? '顺时针倾' : '逆时针倾', tip === 'cw' ? 'tips CW' : 'tips CCW')),
     ],
+    draw(ctx, live) {
+      dashLine(ctx, beam.x, beam.y - 36, beam.x, beam.y + 36, MUTED, 1);
+      label(ctx, L(lang, '支点', 'fulcrum'), beam.x, beam.y + 44, MUTED, 10, 'center');
+      const a1 = 28 + Math.min(40, out.tau1 * 40);
+      const a2 = 28 + Math.min(40, out.tau2 * 40);
+      arrow(ctx, left.x, left.y - 8, left.x, left.y - 8 + a1, RAY, 2.2);
+      arrow(ctx, right.x, right.y - 8, right.x, right.y - 8 + a2, RAY2, 2.2);
+      if (live) {
+        label(ctx, `F₁L₁=${out.tau1.toFixed(2)}`, left.x, left.y - 14, RAY, 10, 'center');
+        label(ctx, `F₂L₂=${out.tau2.toFixed(2)}`, right.x, right.y - 14, RAY2, 10, 'center');
+        if (!out.balanced) {
+          label(ctx, tip === 'cw' ? '↻' : '↺', beam.x, beam.y - 42, SEC, 16, 'center');
+        }
+      }
+    },
   };
 }
 
@@ -601,6 +627,20 @@ function scenePulley(items, lang) {
       ro('F', '拉力 F', `${out.F.toFixed(2)} N`),
       ro('η', '理想效率', out.eta == null ? '—' : `${(out.eta * 100).toFixed(0)}%`),
     ],
+    draw(ctx, live) {
+      const top = pulleys[0];
+      ctx.save();
+      ctx.strokeStyle = SEC;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(top.x, top.y);
+      for (const p of pulleys) ctx.lineTo(p.x, p.y);
+      ctx.lineTo(load.x, load.y - 14);
+      ctx.stroke();
+      ctx.restore();
+      arrow(ctx, load.x + 28, load.y, load.x + 28, load.y - 36 - out.F * 2, RAY, 2);
+      if (live) label(ctx, `F=${out.F.toFixed(1)} N`, load.x + 40, load.y - 20, RAY, 11);
+    },
   };
 }
 
@@ -619,6 +659,17 @@ function sceneSpring(items, lang) {
       ro('x', '形变量 x', `${(x * 100).toFixed(1)} cm`),
       ro('F', '弹力 F=kx', out.F == null ? L(lang, '超出量程', 'off scale') : `${out.F.toFixed(2)} N`),
     ],
+    draw(ctx, live) {
+      if (load) {
+        dashLine(ctx, scale.x, scale.y + 28, load.x, load.y - 14, SEC, 1.6);
+        const fLen = out.F == null ? 50 : Math.min(70, 12 + out.F * 4);
+        arrow(ctx, load.x - 24, load.y, load.x - 24, load.y - fLen, RAY, 2);
+        if (live) {
+          label(ctx, out.F == null ? '—' : `F=${out.F.toFixed(1)} N`, load.x - 28, load.y - fLen - 10, RAY, 11, 'center');
+          label(ctx, `x=${(x * 100).toFixed(1)} cm`, (scale.x + load.x) / 2 + 18, (scale.y + load.y) / 2, MUTED, 10);
+        }
+      }
+    },
   };
 }
 
@@ -642,6 +693,16 @@ function sceneFriction(items, lang) {
       ro('f', '摩擦力', `${Math.abs(out.friction).toFixed(2)} N`),
       ro('Regime', '状态', out.regime === 'static' ? L(lang, '静止', 'static') : L(lang, '滑动', 'kinetic')),
     ],
+    draw(ctx, live) {
+      const y = block.y;
+      arrow(ctx, block.x - 10, y - 28, block.x + 40, y - 28, RAY, 2.2);
+      arrow(ctx, block.x + 10, y + 22, block.x - 36, y + 22, RAY2, 2.2);
+      if (live) {
+        label(ctx, 'F', block.x + 46, y - 28, RAY, 11);
+        label(ctx, 'f', block.x - 44, y + 22, RAY2, 11);
+        label(ctx, out.regime === 'static' ? L(lang, '静止', 'static') : L(lang, '滑动', 'kinetic'), block.x, y - 44, SEC, 11, 'center');
+      }
+    },
   };
 }
 
@@ -660,6 +721,15 @@ function sceneDensity(items, lang) {
       ro('V', '体积 V', `${out.V.toFixed(1)} cm³`),
       ro('ρ', '密度 ρ', `${out.rho.toFixed(0)} kg/m³`),
     ],
+    draw(ctx, live) {
+      dashLine(ctx, cyl.x - 18, cyl.y + 10, cyl.x + 18, cyl.y + 10, RAY2, 1.4);
+      dashLine(ctx, cyl.x - 18, cyl.y - 16, cyl.x + 18, cyl.y - 16, RAY, 1.4);
+      if (live) {
+        label(ctx, 'V₁', cyl.x + 22, cyl.y + 10, RAY2, 10);
+        label(ctx, 'V₂', cyl.x + 22, cyl.y - 16, RAY, 10);
+        label(ctx, `ρ=${out.rho.toFixed(0)}`, sample.x, sample.y - 28, SEC, 11, 'center');
+      }
+    },
   };
 }
 
@@ -679,6 +749,11 @@ function sceneArchimedes(items, lang) {
       ro('F_buoyant', '浮力', `${out.Fb.toFixed(3)} N`),
       ro('Catch', '接杯', catchCyl ? L(lang, '已放置', 'placed') : L(lang, '未放置', 'missing')),
     ],
+    draw(ctx, live) {
+      arrow(ctx, block.x, block.y + 18, block.x, block.y + 18 - Math.min(56, out.Fb * 80), RAY2, 2.2);
+      if (catchCyl) dashLine(ctx, can.x + 20, can.y - 10, catchCyl.x, catchCyl.y - 20, SEC, 1.4);
+      if (live) label(ctx, `Fᵦ=${out.Fb.toFixed(3)} N`, block.x + 8, block.y - 10, RAY2, 11);
+    },
   };
 }
 
@@ -699,6 +774,19 @@ function sceneFloat(items, lang) {
       ro('ρ_obj / ρ_fluid', '密度比', (rhoO / 1000).toFixed(2)),
       ro('Fraction in', '浸入比例', out.fraction.toFixed(2)),
     ],
+    draw(ctx, live) {
+      const waterY = beaker.y - 6;
+      dashLine(ctx, beaker.x - 22, waterY, beaker.x + 22, waterY, RAY2, 1.5);
+      const up = 18 + out.fraction * 28;
+      const down = 18 + (1 - Math.min(1, out.fraction)) * 10;
+      arrow(ctx, block.x - 16, block.y + 10, block.x - 16, block.y + 10 - up, RAY2, 2);
+      arrow(ctx, block.x + 16, block.y - 10, block.x + 16, block.y - 10 + down, RAY, 2);
+      if (live) {
+        label(ctx, 'Fᵦ', block.x - 28, block.y - 8, RAY2, 10, 'center');
+        label(ctx, 'G', block.x + 28, block.y + 8, RAY, 10, 'center');
+        label(ctx, L(lang, zhState[out.state] || out.state, out.state), beaker.x, beaker.y + 40, SEC, 11, 'center');
+      }
+    },
   };
 }
 
@@ -718,6 +806,16 @@ function sceneBuoyWeigh(items, lang) {
       ro('F_b', '浮力', `${out.Fb.toFixed(2)} N`),
       ro('Reading', '示数 T', `${out.T.toFixed(2)} N`),
     ],
+    draw(ctx, live) {
+      dashLine(ctx, scale.x, scale.y + 28, block.x, block.y - 14, SEC, 1.5);
+      arrow(ctx, block.x - 18, block.y, block.x - 18, block.y + 36, RAY, 2);
+      arrow(ctx, block.x + 18, block.y + 10, block.x + 18, block.y - 28, RAY2, 2);
+      if (live) {
+        label(ctx, `T=${out.T.toFixed(2)} N`, scale.x + 28, scale.y, SEC, 11);
+        label(ctx, 'G', block.x - 28, block.y + 24, RAY, 10, 'center');
+        label(ctx, 'Fᵦ', block.x + 30, block.y - 16, RAY2, 10, 'center');
+      }
+    },
   };
 }
 
@@ -736,6 +834,19 @@ function sceneSolidPressure(items, lang) {
       ro('A', '受力面积 A', '0.002 m²'),
       ro('p=F/A', '压强 p', `${(out.p ?? 10000).toFixed?.(0) ?? '—'} Pa`),
     ],
+    draw(ctx, live) {
+      arrow(ctx, block.x, block.y - 24, block.x, block.y + 8, RAY, 2.4);
+      ctx.save();
+      ctx.strokeStyle = RAY2;
+      ctx.setLineDash([3, 3]);
+      ctx.strokeRect(block.x - 20, pad.y - 6, 40, 10);
+      ctx.restore();
+      if (live) {
+        label(ctx, 'F', block.x + 14, block.y - 18, RAY, 11);
+        label(ctx, 'A', block.x, pad.y + 16, RAY2, 11, 'center');
+        label(ctx, `p=${(out.p ?? 0).toFixed?.(0) ?? '—'} Pa`, block.x, block.y - 40, SEC, 11, 'center');
+      }
+    },
   };
 }
 
@@ -755,6 +866,16 @@ function sceneLiquidPressure(items, lang) {
       ro('h', '深度 h', '0.20 m'),
       ro('p', '压强 p=ρgh', `${out.pGauge.toFixed(0)} Pa`),
     ],
+    draw(ctx, live) {
+      const top = beaker.y - 22;
+      const depth = beaker.y + 14;
+      dashLine(ctx, beaker.x - 20, top, beaker.x + 20, top, MUTED, 1.2);
+      arrow(ctx, beaker.x + 26, top, beaker.x + 26, depth, RAY, 2);
+      if (live) {
+        label(ctx, 'h', beaker.x + 36, (top + depth) / 2, RAY, 11);
+        label(ctx, `p=${out.pGauge.toFixed(0)} Pa`, beaker.x, beaker.y + 42, SEC, 11, 'center');
+      }
+    },
   };
 }
 
@@ -769,6 +890,13 @@ function sceneAtmosphere(items, lang) {
       ro('p₀', '大气压', '1.013×10⁵ Pa'),
       ro('Torricelli', '托里拆利', L(lang, '约 76 cm 水银柱', '~76 cm Hg')),
     ],
+    draw(ctx, live) {
+      const cyl = one(items, 'cylinder');
+      const beaker = one(items, 'beaker');
+      if (!cyl || !beaker) return;
+      dashLine(ctx, cyl.x, cyl.y + 24, cyl.x, cyl.y - 40, RAY, 1.5);
+      if (live) label(ctx, '76 cm Hg', cyl.x + 18, cyl.y - 20, SEC, 11);
+    },
   };
 }
 
@@ -791,6 +919,20 @@ function sceneBalance(items, lang) {
       ro('Reading', '砝码+游码', `${out.reading.toFixed(1)} g`),
       ro('Balance', '平衡', out.balanced ? L(lang, '平衡', 'balanced') : L(lang, '不平衡', 'unbalanced')),
     ],
+    draw(ctx, live) {
+      const tilt = out.balanced ? 0 : Math.sign(out.delta || 1) * 8;
+      ctx.save();
+      ctx.strokeStyle = SEC;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(bal.x - 40, bal.y - 6 + tilt);
+      ctx.lineTo(bal.x + 40, bal.y - 6 - tilt);
+      ctx.stroke();
+      ctx.restore();
+      if (live) {
+        label(ctx, out.balanced ? L(lang, '平衡', 'balanced') : L(lang, '不平衡', 'unbalanced'), bal.x, bal.y + 36, out.balanced ? '#1e6b3a' : '#a33', 11, 'center');
+      }
+    },
   };
 }
 
@@ -809,6 +951,13 @@ function sceneRuler(items, lang) {
       ro('True', '真实长度', `${out.trueCm.toFixed(2)} cm`),
       ro('Reading', '读数', `${out.reading.toFixed(2)} cm`),
     ],
+    draw(ctx, live) {
+      if (!obj) return;
+      const x0 = Math.min(ruler.x, obj.x);
+      const x1 = Math.max(ruler.x, obj.x);
+      dashLine(ctx, x0, ruler.y - 18, x1, ruler.y - 18, RAY, 1.5);
+      if (live) label(ctx, `${out.reading.toFixed(2)} cm`, (x0 + x1) / 2, ruler.y - 30, SEC, 11, 'center');
+    },
   };
 }
 
@@ -854,7 +1003,35 @@ function sceneMelting(items, lang) {
     readout: [
       ro('Process', '过程', L(lang, '晶体熔化平台（温度不变）', 'crystal melting plateau')),
       ro('Note', '说明', L(lang, '加热时固液共存段 T 不变', 'T steady while solid+liquid')),
+      ro('T', '平台温度', '0 °C'),
     ],
+    draw(ctx, live) {
+      const beaker = one(items, 'beaker');
+      const th = one(items, 'thermometer');
+      if (!beaker || !th) return;
+      // Mini T–t sketch from teaching relation: rise → plateau → rise.
+      const ox = beaker.x + 48;
+      const oy = beaker.y + 10;
+      ctx.save();
+      ctx.strokeStyle = MUTED;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(ox, oy - 46);
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(ox + 70, oy);
+      ctx.stroke();
+      ctx.strokeStyle = RAY;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(ox + 4, oy - 8);
+      ctx.lineTo(ox + 22, oy - 28);
+      ctx.lineTo(ox + 48, oy - 28);
+      ctx.lineTo(ox + 64, oy - 40);
+      ctx.stroke();
+      ctx.restore();
+      if (live) label(ctx, L(lang, '熔化平台', 'plateau'), ox + 35, oy - 38, RAY, 10, 'center');
+    },
   };
 }
 
@@ -871,7 +1048,32 @@ function sceneBoiling(items, lang) {
     readout: [
       ro('Process', '过程', L(lang, '沸腾时温度保持在沸点', 'T holds at boiling point')),
       ro('Note', '说明', L(lang, '继续吸热，温度不变', 'heat in, T unchanged')),
+      ro('T', '沸点', '100 °C'),
     ],
+    draw(ctx, live) {
+      const beaker = one(items, 'beaker');
+      if (!beaker) return;
+      const ox = beaker.x + 48;
+      const oy = beaker.y + 10;
+      ctx.save();
+      ctx.strokeStyle = MUTED;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(ox, oy - 46);
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(ox + 70, oy);
+      ctx.stroke();
+      ctx.strokeStyle = RAY2;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(ox + 4, oy - 6);
+      ctx.lineTo(ox + 28, oy - 36);
+      ctx.lineTo(ox + 64, oy - 36);
+      ctx.stroke();
+      ctx.restore();
+      if (live) label(ctx, L(lang, '沸点平台', 'boiling plateau'), ox + 36, oy - 46, RAY2, 10, 'center');
+    },
   };
 }
 
@@ -879,6 +1081,7 @@ function sceneMagnet(items, lang) {
   const mag = one(items, 'barMagnet');
   if (!mag) return null;
   const out = barMagnet({ strength: 1, flip: false });
+  const leftN = out.north === 'left';
   return {
     kind: 'bar-magnet',
     simId: 'bar-magnet',
@@ -887,10 +1090,29 @@ function sceneMagnet(items, lang) {
     readout: [
       ro('Poles', '磁极', `N=${out.north} · S=${out.south}`),
       ro('Field', '磁场', L(lang, '外部从 N 到 S', 'outside N→S')),
+      ro('Lines', '磁感线条数', String(out.lineCount)),
     ],
-    draw(ctx) {
-      label(ctx, 'N', mag.x - 22, mag.y - 28, RAY, 12, 'center');
-      label(ctx, 'S', mag.x + 22, mag.y - 28, RAY2, 12, 'center');
+    draw(ctx, live) {
+      const nX = leftN ? mag.x - 28 : mag.x + 28;
+      const sX = leftN ? mag.x + 28 : mag.x - 28;
+      label(ctx, 'N', nX, mag.y - 26, RAY, 12, 'center');
+      label(ctx, 'S', sX, mag.y - 26, RAY2, 12, 'center');
+      for (let i = 0; i < out.lineCount; i += 1) {
+        const u = (i + 0.5) / out.lineCount - 0.5;
+        const y0 = mag.y + u * 22;
+        const bulge = 36 + (0.55 - Math.abs(u)) * 28;
+        const sign = nX < sX ? 1 : -1;
+        ctx.save();
+        ctx.strokeStyle = MUTED;
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.moveTo(nX, y0);
+        ctx.bezierCurveTo(nX + sign * bulge, y0 - bulge * 0.15, sX - sign * bulge, y0 - bulge * 0.15, sX, y0);
+        ctx.stroke();
+        ctx.restore();
+        arrow(ctx, sX - sign * 14, y0 - 3, sX - sign * 2, y0, RAY, 1.4);
+      }
+      if (live) label(ctx, L(lang, '磁体外：N → S', 'outside: N → S'), mag.x, mag.y + 40, SEC, 11, 'center');
     },
   };
 }
@@ -900,36 +1122,53 @@ function sceneCircuit(items, lang) {
   const lamp = one(items, 'lamp');
   if (!cell || !lamp) return null;
   const sw = one(items, 'switch');
-  const open = sw && Math.hypot(sw.x - cell.x, sw.y - cell.y) > 220;
-  const I = open ? 0 : 3 / (0.5 + 10);
+  // Open if switch is far from the cell–lamp path midpoint (drag switch away to break).
+  const midX = (cell.x + lamp.x) / 2;
+  const midY = (cell.y + lamp.y) / 2;
+  const open = sw ? Math.hypot(sw.x - midX, sw.y - midY) > 90 : false;
+  const R = one(items, 'resistor') || one(items, 'rheostat');
+  const Rval = R ? (R.equip === 'rheostat' ? 15 : 10) : 5;
+  const I = open ? 0 : 3 / (0.5 + Rval);
   return {
     kind: 'circuit',
     simId: 'circuit',
     title: { zh: '电路', en: 'Circuit' },
     score: 8,
+    lampOn: !open,
+    switchClosed: !open,
     readout: [
       ro('Path', '通路', open ? L(lang, '断路', 'open') : L(lang, '通路', 'closed')),
       ro('Lamp', '灯', open ? L(lang, '灭', 'off') : L(lang, '亮', 'on')),
-      ro('I', '电流（示意）', `${I.toFixed(2)} A`),
+      ro('I', '电流', `${I.toFixed(2)} A`),
+      ...(R ? [ro('R', '电阻', `${Rval} Ω`)] : []),
     ],
     draw(ctx, live) {
-      if (!live) return;
       ctx.save();
       ctx.strokeStyle = open ? MUTED : '#1e6b3a';
-      ctx.lineWidth = 2;
-      ctx.setLineDash(open ? [4, 4] : []);
+      ctx.lineWidth = open ? 1.6 : 2.4;
+      ctx.setLineDash(open ? [5, 4] : []);
       ctx.beginPath();
       ctx.moveTo(cell.x, cell.y);
       if (sw) ctx.lineTo(sw.x, sw.y);
+      if (R) ctx.lineTo(R.x, R.y);
       ctx.lineTo(lamp.x, lamp.y);
+      ctx.lineTo(cell.x, cell.y + 28);
+      ctx.lineTo(cell.x, cell.y);
       ctx.stroke();
       ctx.restore();
+      if (!open) {
+        // Current sense marks along the wire (teaching: closed path carries I).
+        arrow(ctx, cell.x + 8, cell.y - 16, cell.x + 40, cell.y - 16, RAY, 1.6);
+      }
+      if (live) {
+        label(ctx, open ? L(lang, '断路', 'open') : `I=${I.toFixed(2)} A`, (cell.x + lamp.x) / 2, Math.min(cell.y, lamp.y) - 28, open ? MUTED : '#1e6b3a', 11, 'center');
+      }
     },
   };
 }
 
 function sceneSound(items, lang) {
-  // Only a lone block (or block + wire) — never steal lever / fluids / measure.
+  // Only a lone block — never steal lever / fluids / measure.
   const block = one(items, 'block');
   if (!block || items.length !== 1) return null;
   return {
@@ -940,6 +1179,19 @@ function sceneSound(items, lang) {
     readout: [
       ro('Note', '说明', L(lang, '振动发声（示意）', 'vibration makes sound')),
     ],
+    draw(ctx, live) {
+      for (let i = 1; i <= 3; i += 1) {
+        ctx.save();
+        ctx.strokeStyle = RAY2;
+        ctx.globalAlpha = 0.55 - i * 0.12;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(block.x, block.y, 18 + i * 14, -0.9, 0.9);
+        ctx.stroke();
+        ctx.restore();
+      }
+      if (live) label(ctx, L(lang, '振动 → 波', 'vibration → wave'), block.x, block.y + 42, MUTED, 10, 'center');
+    },
   };
 }
 

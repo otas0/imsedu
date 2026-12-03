@@ -543,12 +543,23 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
   ];
   const match = detectAssembly(free.items);
   assert(match?.simId === 'plane-mirror', 'free-lab detects plane-mirror tray');
-  const tab = freeLabPointer({ type: 'down', x: 20, y: 14 }, free, 640, 400);
-  assert(tab.consumed, 'free-lab group tab hit');
+  assert(free.group === 'optics', 'free-lab starts with optics open');
+  const tab = freeLabPointer({ type: 'down', x: 20, y: 20 }, free, 640, 400);
+  assert(tab.consumed && free.group === null, 'free-lab accordion collapses open section');
+  const reopen = freeLabPointer({ type: 'down', x: 20, y: 20 }, free, 640, 400);
+  assert(reopen.changed && free.group === 'optics', 'free-lab accordion reopens section');
+  const { toolbarLayout } = await import('../js/lab/free-lab.js');
+  const lay = toolbarLayout(free, 400, 'zh');
+  assert(lay.rows.length >= 6, 'open optics lists spaced rows');
+  const ys = lay.rows.map((r) => r.y);
+  for (let i = 1; i < ys.length; i++) {
+    assert(ys[i] - ys[i - 1] >= 50, `toolbar row spacing ${ys[i] - ys[i - 1]}`);
+  }
 }
 assert(appJs.includes("parts[0] === 'lab'") && appJs.includes('enterFreeLab'), 'app wires #/lab free canvas');
 assert(appJs.includes('needsGuidedSetup') && appJs.includes('drawGuidedBench'), 'app gates Experiment on guided setup');
 assert(appJs.includes('ensureFreeLabButton'), 'app mounts free-lab entry in chrome');
+assert(appJs.includes('freeLabScroll'), 'app wires free-lab toolbar wheel scroll');
 assert(!indexHtml.includes('immspfee-education-logo'), 'index has no education logo asset');
 assert(!/class="brand"/.test(indexHtml), 'header has no brand cell');
 assert(!indexHtml.includes('IMMSPFEE Education</a>'), 'header has no text wordmark');

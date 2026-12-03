@@ -31,6 +31,7 @@ import {
   createFreeLabState,
   drawFreeLab,
   freeLabPointer,
+  freeLabScroll,
   clearFreeLab,
 } from './lab/free-lab.js?v=__BUILD__';
 
@@ -1212,6 +1213,16 @@ function pointerEvent(ev) {
   const rect = canvas.getBoundingClientRect();
   return { type: ev.type === 'pointerdown' ? 'down' : ev.type === 'pointerup' ? 'up' : 'move', x: ev.clientX - rect.left, y: ev.clientY - rect.top };
 }
+
+canvas.addEventListener('wheel', (ev) => {
+  if (!freeLabMode) return;
+  const rect = canvas.getBoundingClientRect();
+  const x = ev.clientX - rect.left;
+  if (x >= 160) return;
+  ev.preventDefault();
+  const { h } = cssSize();
+  if (freeLabScroll(freeLabState, ev.deltaY, h)) draw();
+}, { passive: false });
 
 canvas.addEventListener('pointerdown', (ev) => {
   if (freeLabMode) {

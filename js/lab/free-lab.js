@@ -1,6 +1,7 @@
 /**
- * Junior equipment canvas: accordion toolbar + open stage.
- * Matching a textbook tray can start the live equation-backed sim (GeoGebra-style).
+ * Junior equipment canvas: place gear on the bench; matching optics/mechanics
+ * scenes draw equation-backed overlays (virtual images, etc.) in place — never
+ * navigate away to a lesson. GeoGebra-style: select, drag, delete, edit freely.
  */
 
 import {
@@ -8,6 +9,7 @@ import {
   BENCH, INK, MUTED, SEC, PAPER,
 } from './equipment.js?v=__BUILD__';
 import { GUIDED_LAYOUTS } from './guided-layouts.js?v=__BUILD__';
+import { planeMirrorImage, thinLens } from '../physics/optics.js?v=__BUILD__';
 
 function L(lang, zh, en) {
   return lang === 'en' ? en : zh;
@@ -20,114 +22,227 @@ function uid() {
 
 /** Selection outline (GeoGebra-like accent). */
 export const SELECT = '#2d70b3';
+const GHOST = '#5b8ec9';
+const PX_PER_CM = 6;
 
 export function createFreeLabState() {
   return {
     /** @type {{ id: string, equip: string, x: number, y: number }[]} */
     items: [],
-    /** { fromToolbar?: string, itemId?: string, equip: string, px: number, py: number } | null */
     drag: null,
-    /** Open accordion section id, or null when all collapsed. */
     group: 'optics',
-    /** Vertical scroll inside the open section body (px). */
     scroll: 0,
     match: null,
-    /** Selected stage item id. */
+    /** Inferred on-canvas scene (always computed). */
+    scene: null,
     selectedId: null,
-    /**
-     * Live experiment on the stage (null = build mode).
-     * { simId, sim, params, ui, clock, playing }
-     */
-    live: null,
-    /** Cached hit rect for the run / stop control. */
+    /** Show construction rays / measurement emphasis. */
+    live: false,
     runBtn: null,
+    /** Hit target for on-halo delete (×). */
+    deleteBtn: null,
   };
 }
 
-/** Simple recipe match: if stage contains at least the tray multiset of a guided layout. */
-export function detectAssembly(items) {
+/** Loose canvas recipes (candle + plane mirror → imaging) plus textbook trays. */
+const CANVAS_RECIPES = [
+  {
+    simId: 'plane-mirror',
+    title: { zh: '平面镜成像', en: 'Plane-mirror imaging' },
+    need: { candle: 1, planeMirror: 1 },
+    score: 3,
+  },
+  {
+    simId: 'plane-mirror',
+    title: { zh: '平面镜成像', en: 'Plane-mirror imaging' },
+    need: { candle: 1, glassPlate: 1 },
+    score: 3,
+  },
+  {
+    simId: 'convex-lens',
+    title: { zh: '凸透镜成像', en: 'Convex-lens imaging' },
+    need: { candle: 1, convexLens: 1 },
+    score: 4,
+  },
+  {
+    simId: 'pinhole',
+    title: { zh: '小孔成像', en: 'Pinhole imaging' },
+    need: { candle: 1, pinholeCard: 1 },
+    score: 3,
+  },
+  {
+    simId: 'reflection',
+    title: { zh: '光的反射', en: 'Reflection' },
+    need: { planeMirror: 1 },
+    score: 1,
+  },
+];
+
+function countEquip(items) {
   const have = {};
   for (const it of items) have[it.equip] = (have[it.equip] || 0) + 1;
+  return have;
+}
+
+export function detectAssembly(items) {
+  const have = countEquip(items);
   let best = null;
+  for (const recipe of CANVAS_RECIPES) {
+    const ok = Object.keys(recipe.need).every((k) => (have[k] || 0) >= recipe.need[k]);
+    if (!ok) continue;
+    if (!best || recipe.score > best.score) {
+      best = { simId: recipe.simId, title: recipe.title, score: recipe.score };
+    }
+  }
   for (const layout of Object.values(GUIDED_LAYOUTS)) {
     const need = {};
     for (const id of layout.tray) need[id] = (need[id] || 0) + 1;
     const ok = Object.keys(need).every((k) => (have[k] || 0) >= need[k]);
     if (!ok) continue;
-    const score = Object.values(need).reduce((a, b) => a + b, 0);
+    const score = Object.values(need).reduce((a, b) => a + b, 0) + 0.5;
     if (!best || score > best.score) best = { simId: layout.simId, title: layout.title, score };
   }
   return best;
 }
 
 /**
- * Map placed gear positions into schema-friendly defaults for a few junior sims.
- * Falls back to null → caller uses sim.params.
+ * Infer a drawable physics scene from placed gear (positions drive the model).
+ * @returns {null | { kind: string, title: object, readout: object[], ghost?: object, rays?: object[] }}
  */
-export function paramsFromCanvas(simId, items, stage) {
-  const { x0, y0, sw, sh } = stage;
-  const midY = y0 + sh * 0.5;
-  const by = (equip) => items.filter((it) => it.equip === equip);
-  const one = (equip) => by(equip)[0] || null;
-  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+export function inferScene(items, lang = 'zh') {
+  const candles = items.filter((it) => it.equip === 'candle');
+  const mirror = items.find((it) => it.equip === 'planeMirror' || it.equip === 'glassPlate');
+  const lens = items.find((it) => it.equip === 'convexLens');
+  const hole = items.find((it) => it.equip === 'pinholeCard');
+  const screen = items.find((it) => it.equip === 'screen');
 
-  if (simId === 'plane-mirror') {
-    const glass = one('glassPlate');
-    const candles = by('candle');
-    if (!glass || candles.length < 1) return null;
-    const obj = candles.reduce((a, b) => (Math.abs(a.x - glass.x) >= Math.abs(b.x - glass.x) ? a : b));
-    const dist = Math.abs(obj.x - glass.x);
-    const d = clamp(Math.round(dist / Math.max(8, sw) * 24), 4, 30);
-    return { d, h: 8 };
-  }
-  if (simId === 'convex-lens') {
-    const lens = one('convexLens');
-    const candle = one('candle');
-    const screen = one('screen');
-    if (!lens || !candle) return null;
-    const uPx = Math.abs(candle.x - lens.x);
-    const u = clamp(Math.round(uPx / Math.max(8, sw) * 60), 5, 60);
-    const out = { u, f: 15, h: 6, aperture: 4 };
-    if (screen) {
-      const vPx = Math.abs(screen.x - lens.x);
-      out.screen = clamp(Math.round(vPx / Math.max(8, sw) * 60), 5, 80);
-    }
-    return out;
-  }
-  if (simId === 'pinhole') {
-    const hole = one('pinholeCard');
-    const candle = one('candle');
-    const screen = one('screen');
-    if (!hole || !candle) return null;
-    const u = clamp(Math.round(Math.abs(candle.x - hole.x) / Math.max(8, sw) * 40), 4, 40);
-    const out = { u, h: 6, d: 0.4 };
-    if (screen) out.v = clamp(Math.round(Math.abs(screen.x - hole.x) / Math.max(8, sw) * 40), 4, 50);
-    return out;
-  }
-  if (simId === 'reflection') {
-    const mirror = one('planeMirror');
-    if (!mirror) return null;
-    // Angle from how far the mirror sits above/below mid-band (teaching toy).
-    const dy = mirror.y - midY;
-    const theta = clamp(Math.round(40 + (dy / Math.max(1, sh * 0.35)) * 25), 0, 80);
-    return { theta };
-  }
-  if (simId === 'refraction') {
-    return { theta: 35, n1: 1, n2: 1.5 };
-  }
-  if (simId === 'lever') {
-    const weights = by('weight');
-    if (weights.length < 2) return null;
-    const sorted = [...weights].sort((a, b) => a.x - b.x);
-    const span = Math.max(40, sw * 0.5);
-    const left = clamp((sorted[0].x - (x0 + sw * 0.5)) / span, -1, 0);
-    const right = clamp((sorted[1].x - (x0 + sw * 0.5)) / span, 0, 1);
+  if (mirror && candles.length >= 1) {
+    // Prefer object on the clearer side of the mirror (larger |Δx|).
+    const obj = candles.reduce((a, b) => (
+      Math.abs(a.x - mirror.x) >= Math.abs(b.x - mirror.x) ? a : b
+    ));
+    const dPx = Math.abs(obj.x - mirror.x);
+    const dCm = Math.max(0.5, dPx / PX_PER_CM);
+    const phys = planeMirrorImage({ d: dCm, h: 8 });
+    const gx = mirror.x + Math.sign(mirror.x - obj.x || 1) * dPx;
+    const gy = obj.y;
     return {
-      F1: 4,
-      F2: 6,
-      L1: clamp(Math.round(Math.abs(left) * 10) / 10 || 0.3, 0.1, 1),
-      L2: clamp(Math.round(Math.abs(right) * 10) / 10 || 0.2, 0.1, 1),
+      kind: 'plane-mirror',
+      simId: 'plane-mirror',
+      title: { zh: '平面镜成像', en: 'Plane-mirror imaging' },
+      obj,
+      mirror,
+      ghost: { equip: 'candle', x: gx, y: gy },
+      rays: [
+        { x1: obj.x, y1: obj.y - 20, x2: mirror.x, y2: obj.y - 20 },
+        { x1: mirror.x, y1: obj.y - 20, x2: gx, y2: gy - 20, dash: true },
+      ],
+      readout: [
+        { en: 'Object distance d', zh: '物距 d', value: `${dCm.toFixed(1)} cm` },
+        { en: 'Image distance', zh: '像距', value: `${phys.imageD.toFixed(1)} cm` },
+        { en: 'Image', zh: '像', value: L(lang, '虚像 · 正立 · 等大', 'virtual, erect, same size') },
+      ],
     };
+  }
+
+  if (lens && candles.length >= 1) {
+    const obj = candles[0];
+    const uPx = Math.abs(obj.x - lens.x);
+    const u = Math.max(2, uPx / PX_PER_CM);
+    const f = 12;
+    const image = thinLens({ u, f, h: 6 });
+    const scene = {
+      kind: 'convex-lens',
+      simId: 'convex-lens',
+      title: { zh: '凸透镜成像', en: 'Convex-lens imaging' },
+      obj,
+      lens,
+      f,
+      readout: [
+        { en: 'u', zh: '物距 u', value: `${u.toFixed(1)} cm` },
+        { en: 'f', zh: '焦距 f', value: `${f} cm` },
+      ],
+    };
+    if (Number.isFinite(image.v)) {
+      const side = Math.sign(lens.x - obj.x || 1);
+      const gx = lens.x + side * image.v * PX_PER_CM;
+      const gy = obj.y + (image.orient === 'inverted' ? 0 : 0);
+      // Flip vertically for inverted real images (shift marker).
+      scene.ghost = {
+        equip: 'candle',
+        x: gx,
+        y: gy,
+        inverted: image.orient === 'inverted',
+        virtual: image.kind === 'virtual',
+      };
+      scene.readout.push(
+        { en: 'v', zh: '像距 v', value: `${image.v.toFixed(1)} cm` },
+        {
+          en: 'Image',
+          zh: '像',
+          value: L(
+            lang,
+            `${image.kind === 'real' ? '实像' : '虚像'} · ${image.orient === 'inverted' ? '倒立' : '正立'}`,
+            `${image.kind}, ${image.orient}`,
+          ),
+        },
+      );
+      if (screen) {
+        const s = Math.abs(screen.x - lens.x) / PX_PER_CM;
+        scene.readout.push({
+          en: 'Screen',
+          zh: '光屏',
+          value: Math.abs(s - Math.abs(image.v)) < 1.5
+            ? L(lang, '大致对准清晰像', 'near sharp image')
+            : L(lang, '未对准像面', 'off the image plane'),
+        });
+      }
+    } else {
+      scene.readout.push({ en: 'v', zh: '像距 v', value: '∞' });
+    }
+    return scene;
+  }
+
+  if (hole && candles.length >= 1) {
+    const obj = candles[0];
+    const u = Math.max(1, Math.abs(obj.x - hole.x) / PX_PER_CM);
+    const v = screen ? Math.max(1, Math.abs(screen.x - hole.x) / PX_PER_CM) : u;
+    const m = v / u;
+    return {
+      kind: 'pinhole',
+      simId: 'pinhole',
+      title: { zh: '小孔成像', en: 'Pinhole imaging' },
+      obj,
+      hole,
+      screen,
+      ghost: screen
+        ? {
+          equip: 'candle',
+          x: screen.x,
+          y: obj.y + (obj.y > hole.y ? -18 : 18),
+          inverted: true,
+          virtual: false,
+        }
+        : null,
+      readout: [
+        { en: 'u', zh: '物距', value: `${u.toFixed(1)} cm` },
+        { en: 'v', zh: '像距', value: `${v.toFixed(1)} cm` },
+        { en: '|m|', zh: '|m|', value: m.toFixed(2) },
+        { en: 'Image', zh: '像', value: L(lang, '倒立实像', 'inverted real') },
+      ],
+    };
+  }
+
+  return null;
+}
+
+/** @deprecated kept for callers that mapped into textbook sims */
+export function paramsFromCanvas(simId, items, stage) {
+  const scene = inferScene(items, 'en');
+  if (!scene || scene.simId !== simId) return null;
+  if (simId === 'plane-mirror' && scene.readout?.[0]) {
+    const d = Number.parseFloat(String(scene.readout[0].value));
+    return Number.isFinite(d) ? { d, h: 8 } : null;
   }
   return null;
 }
@@ -152,9 +267,6 @@ export function canvasStageRect(w, h) {
   };
 }
 
-/**
- * Shared accordion geometry for draw + hit.
- */
 export function toolbarLayout(state, h, lang = 'zh') {
   const headers = [];
   const rows = [];
@@ -215,109 +327,171 @@ function drawScaledEquip(ctx, id, x, y) {
   ctx.restore();
 }
 
-function drawSelectionHalo(ctx, it) {
+function drawSelectionHalo(ctx, it, state) {
   const def = EQUIPMENT[it.equip];
   const hw = Math.max(18, (def?.w || 40) * 0.55);
   const hh = Math.max(18, (def?.h || 40) * 0.55);
+  const x0 = it.x - hw - 5;
+  const y0 = it.y - hh - 5;
+  const bw = hw * 2 + 10;
+  const bh = hh * 2 + 10;
   ctx.save();
   ctx.strokeStyle = SELECT;
   ctx.lineWidth = 2.2;
-  ctx.setLineDash([]);
-  ctx.strokeRect(it.x - hw - 5, it.y - hh - 5, hw * 2 + 10, hh * 2 + 10);
-  // Corner ticks (GeoGebra-ish selection).
+  ctx.strokeRect(x0, y0, bw, bh);
   const tick = 7;
-  const x0 = it.x - hw - 5;
-  const y0 = it.y - hh - 5;
-  const x1 = x0 + hw * 2 + 10;
-  const y1 = y0 + hh * 2 + 10;
+  const x1 = x0 + bw;
+  const y1 = y0 + bh;
   ctx.beginPath();
   ctx.moveTo(x0, y0 + tick); ctx.lineTo(x0, y0); ctx.lineTo(x0 + tick, y0);
   ctx.moveTo(x1 - tick, y0); ctx.lineTo(x1, y0); ctx.lineTo(x1, y0 + tick);
   ctx.moveTo(x0, y1 - tick); ctx.lineTo(x0, y1); ctx.lineTo(x0 + tick, y1);
   ctx.moveTo(x1 - tick, y1); ctx.lineTo(x1, y1); ctx.lineTo(x1, y1 - tick);
   ctx.stroke();
+  // Delete chip (×)
+  const dx = x1 - 11;
+  const dy = y0 + 11;
+  ctx.fillStyle = '#9d2c2c';
+  ctx.beginPath();
+  ctx.arc(dx, dy, 9, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = PAPER;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(dx - 3.5, dy - 3.5);
+  ctx.lineTo(dx + 3.5, dy + 3.5);
+  ctx.moveTo(dx + 3.5, dy - 3.5);
+  ctx.lineTo(dx - 3.5, dy + 3.5);
+  ctx.stroke();
+  ctx.restore();
+  state.deleteBtn = { x: dx - 10, y: dy - 10, w: 20, h: 20, itemId: it.id };
+}
+
+function drawGhost(ctx, ghost, lang) {
+  if (!ghost) return;
+  ctx.save();
+  ctx.globalAlpha = 0.45;
+  if (ghost.inverted) {
+    ctx.translate(ghost.x, ghost.y);
+    ctx.scale(1, -1);
+    drawEquipment(ctx, ghost.equip, 0, 0, { lit: false });
+  } else {
+    drawEquipment(ctx, ghost.equip, ghost.x, ghost.y, { lit: false });
+  }
+  ctx.restore();
+  ctx.save();
+  ctx.strokeStyle = GHOST;
+  ctx.setLineDash([4, 3]);
+  ctx.lineWidth = 1.4;
+  const def = EQUIPMENT[ghost.equip];
+  const hw = Math.max(14, (def?.w || 36) * 0.5);
+  const hh = Math.max(14, (def?.h || 36) * 0.5);
+  ctx.strokeRect(ghost.x - hw, ghost.y - hh, hw * 2, hh * 2);
+  ctx.setLineDash([]);
+  ctx.fillStyle = GHOST;
+  ctx.font = '11px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(
+    ghost.virtual === false
+      ? L(lang, '实像', 'real image')
+      : L(lang, '虚像', 'virtual image'),
+    ghost.x,
+    ghost.y + hh + 14,
+  );
   ctx.restore();
 }
 
-function drawRunBar(ctx, w, h, state, lang) {
+function drawSceneOverlay(ctx, scene, live, lang) {
+  if (!scene) return;
+  if (live && scene.rays) {
+    for (const r of scene.rays) {
+      ctx.save();
+      ctx.strokeStyle = SELECT;
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash(r.dash ? [5, 4] : []);
+      ctx.beginPath();
+      ctx.moveTo(r.x1, r.y1);
+      ctx.lineTo(r.x2, r.y2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+  drawGhost(ctx, scene.ghost, lang);
+}
+
+function drawStatusBar(ctx, w, h, state, lang) {
+  const scene = state.scene;
+  const match = state.match;
+  if (!scene && !match) {
+    state.runBtn = null;
+    return;
+  }
   const barY = h - 48;
   const barX = TOOLBAR_W + 12;
   const barW = w - TOOLBAR_W - 24;
-  ctx.fillStyle = state.live ? 'rgba(30,107,58,0.12)' : 'rgba(29,78,137,0.12)';
+  const title = scene?.title || match?.title;
+  ctx.fillStyle = scene ? 'rgba(30,107,58,0.10)' : 'rgba(29,78,137,0.12)';
   ctx.fillRect(barX, barY, barW, 36);
-  ctx.strokeStyle = state.live ? '#1e6b3a' : SEC;
+  ctx.strokeStyle = scene ? '#1e6b3a' : SEC;
   ctx.lineWidth = 1.2;
   ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, 35);
 
-  const label = state.live
-    ? L(lang, `实验中：${state.match?.title?.zh || ''}`, `Running: ${state.match?.title?.en || ''}`)
-    : L(lang, `可做：${state.match.title.zh}`, `Ready: ${state.match.title.en}`);
-  ctx.fillStyle = state.live ? '#1e6b3a' : SEC;
+  ctx.fillStyle = scene ? '#1e6b3a' : SEC;
   ctx.font = '12px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText(label, barX + 12, barY + 18);
+  const tip = scene
+    ? L(lang, `${title.zh} · 拖动器材可编辑`, `${title.en} · drag gear to edit`)
+    : L(lang, `可做：${title.zh}`, `Ready: ${title.en}`);
+  ctx.fillText(tip, barX + 12, barY + 18);
 
-  const btnW = lang === 'zh' ? 88 : 108;
+  const btnW = lang === 'zh' ? 88 : 100;
   const btnH = 26;
   const btnX = barX + barW - btnW - 8;
   const btnY = barY + 5;
-  ctx.fillStyle = state.live ? PAPER : SEC;
-  ctx.strokeStyle = state.live ? '#1e6b3a' : SEC;
+  const on = !!state.live;
+  ctx.fillStyle = on ? PAPER : SEC;
+  ctx.strokeStyle = on ? '#1e6b3a' : SEC;
   ctx.fillRect(btnX, btnY, btnW, btnH);
   ctx.strokeRect(btnX + 0.5, btnY + 0.5, btnW - 1, btnH - 1);
-  ctx.fillStyle = state.live ? '#1e6b3a' : PAPER;
+  ctx.fillStyle = on ? '#1e6b3a' : PAPER;
   ctx.font = 'bold 12px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
   ctx.textAlign = 'center';
   ctx.fillText(
-    state.live ? L(lang, '停止实验', 'Stop') : L(lang, '开始实验', 'Run experiment'),
+    on ? L(lang, '隐藏光线', 'Hide rays') : L(lang, '开始实验', 'Run experiment'),
     btnX + btnW / 2,
     btnY + btnH / 2 + 0.5,
   );
   state.runBtn = { x: btnX, y: btnY, w: btnW, h: btnH };
 }
 
-/**
- * @param {object|null} liveDraw — optional { sim, params, d, ui } to paint the live model in the stage.
- */
-export function drawFreeLab(ctx, w, h, state, lang, liveDraw = null) {
+export function drawFreeLab(ctx, w, h, state, lang) {
   ctx.fillStyle = BENCH;
   ctx.fillRect(0, 0, w, h);
 
-  const stage = canvasStageRect(w, h);
+  // Bench table.
+  ctx.fillStyle = '#f7f1e6';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(TOOLBAR_W + 20, h * 0.82);
+  ctx.lineTo(w - 20, h * 0.82);
+  ctx.lineTo(w - 36, h - 24);
+  ctx.lineTo(TOOLBAR_W + 36, h - 24);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
 
-  if (liveDraw?.sim) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(stage.x0, stage.y0, stage.sw, stage.sh);
-    ctx.clip();
-    ctx.translate(stage.x0, stage.y0);
-    try {
-      liveDraw.sim.draw(ctx, stage.sw, stage.sh, liveDraw.params, liveDraw.d, liveDraw.ui);
-    } catch {
-      ctx.fillStyle = MUTED;
-      ctx.font = '12px sans-serif';
-      ctx.fillText(L(lang, '仿真绘制失败', 'Sim draw failed'), 16, 24);
-    }
-    ctx.restore();
-  } else {
-    // Empty bench table.
-    ctx.fillStyle = '#f7f1e6';
-    ctx.strokeStyle = INK;
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(TOOLBAR_W + 20, h * 0.82);
-    ctx.lineTo(w - 20, h * 0.82);
-    ctx.lineTo(w - 36, h - 24);
-    ctx.lineTo(TOOLBAR_W + 36, h - 24);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+  state.scene = inferScene(state.items, lang);
+  state.match = detectAssembly(state.items);
+  state.deleteBtn = null;
 
-    for (const it of state.items) {
-      if (it.id === state.selectedId) drawSelectionHalo(ctx, it);
-      drawEquipment(ctx, it.equip, it.x, it.y, { lit: it.equip === 'candle' });
-    }
+  // Physics overlay behind / with gear.
+  drawSceneOverlay(ctx, state.scene, state.live, lang);
+
+  for (const it of state.items) {
+    if (it.id === state.selectedId) drawSelectionHalo(ctx, it, state);
+    drawEquipment(ctx, it.equip, it.x, it.y, { lit: it.equip === 'candle' });
   }
 
   ctx.fillStyle = INK;
@@ -328,14 +502,16 @@ export function drawFreeLab(ctx, w, h, state, lang, liveDraw = null) {
   ctx.fillStyle = MUTED;
   ctx.font = '12px sans-serif';
   ctx.fillText(
-    state.live
-      ? L(lang, '拖动手柄调参数；点「停止实验」回到摆放', 'Drag handles to tune; Stop returns to build')
-      : L(lang, '从左侧拖入器材；凑齐课本套装后点「开始实验」', 'Drag gear from the left; Run when a textbook set matches'),
+    L(
+      lang,
+      '拖入器材即在台面仿真；点选后可删除。蜡烛+平面镜 → 虚像',
+      'Place gear to simulate on the bench; select to delete. Candle + mirror → virtual image',
+    ),
     TOOLBAR_W + 16,
     40,
   );
 
-  // Toolbar panel.
+  // Toolbar.
   ctx.fillStyle = PAPER;
   ctx.strokeStyle = INK;
   ctx.lineWidth = 1.2;
@@ -343,7 +519,6 @@ export function drawFreeLab(ctx, w, h, state, lang, liveDraw = null) {
   ctx.strokeRect(0, 0, TOOLBAR_W, h);
 
   const layout = toolbarLayout(state, h, lang);
-
   for (const hdr of layout.headers) {
     ctx.fillStyle = hdr.open ? 'rgba(29,78,137,0.08)' : PAPER;
     ctx.fillRect(1, hdr.y, TOOLBAR_W - 2, hdr.h);
@@ -386,17 +561,9 @@ export function drawFreeLab(ctx, w, h, state, lang, liveDraw = null) {
     ctx.restore();
   }
 
-  state.match = detectAssembly(state.items);
-  if (state.match || state.live) {
-    if (!state.match && state.live) {
-      state.match = { simId: state.live.simId, title: GUIDED_LAYOUTS[state.live.simId]?.title || { zh: state.live.simId, en: state.live.simId }, score: 1 };
-    }
-    if (state.match) drawRunBar(ctx, w, h, state, lang);
-  } else {
-    state.runBtn = null;
-  }
+  drawStatusBar(ctx, w, h, state, lang);
 
-  if (state.drag && !state.live) {
+  if (state.drag) {
     drawEquipment(ctx, state.drag.equip, state.drag.px, state.drag.py, {
       lit: state.drag.equip === 'candle',
     });
@@ -410,22 +577,23 @@ function hitScaledEquip(id, x, y, px, py) {
   return Math.hypot(px - x, py - y) <= Math.max(16, r);
 }
 
-function hitRunBtn(state, x, y) {
-  const b = state.runBtn;
-  if (!b) return false;
-  return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
+function hitBox(b, x, y) {
+  return b && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
 }
 
 /**
- * @returns {{ consumed: boolean, changed: boolean, action?: 'run'|'stop', liveEv?: object }}
+ * @returns {{ consumed: boolean, changed: boolean, action?: 'run'|'stop'|'delete' }}
  */
 export function freeLabPointer(ev, state, w, h) {
   const { type, x, y } = ev;
   const layout = toolbarLayout(state, h);
-  const stage = canvasStageRect(w, h);
 
   if (type === 'down') {
-    if (hitRunBtn(state, x, y)) {
+    if (hitBox(state.deleteBtn, x, y)) {
+      state.selectedId = state.deleteBtn.itemId;
+      return { consumed: true, changed: true, action: 'delete' };
+    }
+    if (hitBox(state.runBtn, x, y)) {
       return { consumed: true, changed: true, action: state.live ? 'stop' : 'run' };
     }
 
@@ -440,10 +608,10 @@ export function freeLabPointer(ev, state, w, h) {
           return { consumed: true, changed: true };
         }
       }
-      if (!state.live && layout.body && y >= layout.body.y && y < layout.body.y + layout.body.h) {
+      if (layout.body && y >= layout.body.y && y < layout.body.y + layout.body.h) {
         for (const row of layout.rows) {
           if (row.bottom < layout.body.y || row.top > layout.body.y + layout.body.h) continue;
-          const inRow = y >= row.top && y < row.bottom && x < TOOLBAR_W;
+          const inRow = y >= row.top && y < row.bottom;
           if (inRow || hitScaledEquip(row.equip, row.x, row.y, x, y)) {
             state.drag = { fromToolbar: row.equip, equip: row.equip, px: x, py: y };
             state.selectedId = null;
@@ -454,23 +622,7 @@ export function freeLabPointer(ev, state, w, h) {
       return { consumed: true, changed: false };
     }
 
-    // Live sim: forward pointer into stage local coords.
-    if (state.live?.sim?.pointer) {
-      if (x >= stage.x0 && y >= stage.y0 && x <= stage.x0 + stage.sw && y <= stage.y0 + stage.sh) {
-        return {
-          consumed: true,
-          changed: false,
-          liveEv: {
-            type: 'down',
-            x: x - stage.x0,
-            y: y - stage.y0,
-          },
-        };
-      }
-      return { consumed: false, changed: false };
-    }
-
-    // Build mode: select / drag stage items.
+    // Always allow selecting / dragging placed gear (live stays on canvas).
     for (let i = state.items.length - 1; i >= 0; i--) {
       const it = state.items[i];
       if (hitEquipment(it.equip, it.x, it.y, x, y)) {
@@ -488,62 +640,42 @@ export function freeLabPointer(ev, state, w, h) {
     return { consumed: false, changed: false };
   }
 
-  if (type === 'move') {
-    if (state.live?.sim?.pointer && state.live.ui?.drag) {
-      return {
-        consumed: true,
-        changed: false,
-        liveEv: { type: 'move', x: x - stage.x0, y: y - stage.y0 },
-      };
+  if (type === 'move' && state.drag) {
+    state.drag.px = x;
+    state.drag.py = y;
+    if (state.drag.itemId) {
+      const it = state.items.find((e) => e.id === state.drag.itemId);
+      if (it) {
+        it.x = x;
+        it.y = y;
+      }
     }
-    if (state.drag) {
-      state.drag.px = x;
-      state.drag.py = y;
-      if (state.drag.itemId) {
-        const it = state.items.find((e) => e.id === state.drag.itemId);
-        if (it) {
+    return { consumed: true, changed: true };
+  }
+
+  if (type === 'up' && state.drag) {
+    const drag = state.drag;
+    state.drag = null;
+    if (drag.fromToolbar) {
+      if (x > TOOLBAR_W + 8) {
+        const id = uid();
+        state.items.push({ id, equip: drag.equip, x, y });
+        state.selectedId = id;
+      }
+      return { consumed: true, changed: true };
+    }
+    if (drag.itemId) {
+      const it = state.items.find((e) => e.id === drag.itemId);
+      if (it) {
+        if (x < TOOLBAR_W) {
+          state.items = state.items.filter((e) => e.id !== drag.itemId);
+          if (state.selectedId === drag.itemId) state.selectedId = null;
+        } else {
           it.x = x;
           it.y = y;
         }
       }
       return { consumed: true, changed: true };
-    }
-    return { consumed: false, changed: false };
-  }
-
-  if (type === 'up') {
-    if (state.live?.sim?.pointer) {
-      const had = !!state.live.ui?.drag;
-      return {
-        consumed: had,
-        changed: had,
-        liveEv: { type: 'up', x: x - stage.x0, y: y - stage.y0 },
-      };
-    }
-    if (state.drag) {
-      const drag = state.drag;
-      state.drag = null;
-      if (drag.fromToolbar) {
-        if (x > TOOLBAR_W + 8) {
-          const id = uid();
-          state.items.push({ id, equip: drag.equip, x, y });
-          state.selectedId = id;
-        }
-        return { consumed: true, changed: true };
-      }
-      if (drag.itemId) {
-        const it = state.items.find((e) => e.id === drag.itemId);
-        if (it) {
-          if (x < TOOLBAR_W) {
-            state.items = state.items.filter((e) => e.id !== drag.itemId);
-            if (state.selectedId === drag.itemId) state.selectedId = null;
-          } else {
-            it.x = x;
-            it.y = y;
-          }
-        }
-        return { consumed: true, changed: true };
-      }
     }
   }
 
@@ -565,20 +697,26 @@ export function clearFreeLab(state) {
   state.items = [];
   state.drag = null;
   state.match = null;
+  state.scene = null;
   state.scroll = 0;
   state.selectedId = null;
-  state.live = null;
+  state.live = false;
   state.runBtn = null;
+  state.deleteBtn = null;
 }
 
 export function stopCanvasLive(state) {
-  if (state.live) state.live.ui = { drag: null, wrong: false };
-  state.live = null;
+  state.live = false;
+}
+
+export function startCanvasLive(state) {
+  state.live = true;
 }
 
 export function deleteSelected(state) {
-  if (!state.selectedId || state.live) return false;
+  if (!state.selectedId) return false;
   state.items = state.items.filter((e) => e.id !== state.selectedId);
   state.selectedId = null;
+  state.deleteBtn = null;
   return true;
 }

@@ -515,7 +515,7 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
   const { EQUIPMENT, EQUIPMENT_IDS, EQUIPMENT_GROUPS } = await import('../js/lab/equipment.js');
   const { GUIDED_LAYOUTS, guidedLayoutFor, guidedSimIds } = await import('../js/lab/guided-layouts.js');
   const { createGuidedState, guidedIsComplete, guidedPointer } = await import('../js/lab/guided-bench.js');
-  const { createFreeLabState, detectAssembly, freeLabPointer, paramsFromCanvas, canvasStageRect } = await import('../js/lab/free-lab.js');
+  const { createFreeLabState, detectAssembly, freeLabPointer, inferScene, deleteSelected } = await import('../js/lab/free-lab.js');
   assert(EQUIPMENT_IDS.length >= 20 && EQUIPMENT_IDS.length <= 40, `junior equipment count ${EQUIPMENT_IDS.length}`);
   assert(EQUIPMENT_GROUPS.every((g) => g.id !== 'university'), 'no university equipment group');
   for (const id of guidedSimIds()) {
@@ -537,13 +537,18 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
   assert(hit.consumed, 'guided tray pointer hits');
   const free = createFreeLabState();
   free.items = [
-    { id: 'a', equip: 'candle', x: 100, y: 100 },
-    { id: 'b', equip: 'candle', x: 120, y: 100 },
-    { id: 'c', equip: 'glassPlate', x: 140, y: 100 },
+    { id: 'a', equip: 'candle', x: 200, y: 180 },
+    { id: 'm', equip: 'planeMirror', x: 320, y: 180 },
   ];
   const match = detectAssembly(free.items);
-  assert(match?.simId === 'plane-mirror', 'free-lab detects plane-mirror tray');
+  assert(match?.simId === 'plane-mirror', 'canvas detects candle + plane mirror');
+  const scene = inferScene(free.items, 'zh');
+  assert(scene?.kind === 'plane-mirror' && scene.ghost, 'candle + mirror draws virtual-image scene');
+  assert(Math.abs(scene.ghost.x - (2 * 320 - 200)) < 1, 'virtual image mirrors across plane');
+  free.selectedId = 'a';
+  assert(deleteSelected(free) && free.items.length === 1, 'canvas can delete selected gear');
   assert(free.group === 'optics', 'free-lab starts with optics open');
+  free.items = [{ id: 'm', equip: 'planeMirror', x: 320, y: 200 }];
   const tab = freeLabPointer({ type: 'down', x: 20, y: 20 }, free, 640, 400);
   assert(tab.consumed && free.group === null, 'free-lab accordion collapses open section');
   const reopen = freeLabPointer({ type: 'down', x: 20, y: 20 }, free, 640, 400);
@@ -555,25 +560,19 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
   for (let i = 1; i < ys.length; i++) {
     assert(ys[i] - ys[i - 1] >= 50, `toolbar row spacing ${ys[i] - ys[i - 1]}`);
   }
-  free.items = [
-    { id: 'm', equip: 'planeMirror', x: 320, y: 200 },
-  ];
-  free.selectedId = 'm';
-  const stage = canvasStageRect(640, 400);
-  const mapped = paramsFromCanvas('reflection', free.items, stage);
-  assert(mapped && typeof mapped.theta === 'number', 'canvas maps mirror pose → reflection θ');
-  free.match = detectAssembly([
-    { id: 'a', equip: 'planeMirror', x: 300, y: 200 },
-  ]);
+  free.scene = scene;
+  free.live = false;
   free.runBtn = { x: 500, y: 360, w: 100, h: 26 };
   const runHit = freeLabPointer({ type: 'down', x: 520, y: 370 }, free, 640, 400);
-  assert(runHit.action === 'run', 'canvas run button starts live experiment');
+  assert(runHit.action === 'run', 'canvas run toggles rays on the bench');
 }
 assert(appJs.includes("parts[0] === 'lab'") && appJs.includes('enterFreeLab'), 'app wires #/lab free canvas');
 assert(appJs.includes('enterPlacement') && appJs.includes("=== 'setup'") && appJs.includes('inPlacementMode'), 'app wires separate placement mode');
 assert(appJs.includes('drawGuidedBench') && !appJs.includes('needsGuidedSetup'), 'placement is not gated inside Experiment');
 assert(appJs.includes('ensureLabChromeButtons') && appJs.includes("id = 'placement'"), 'app mounts placement chrome button');
 assert(appJs.includes('freeLabScroll'), 'app wires free-lab toolbar wheel scroll');
+assert(appJs.includes('inferScene') && appJs.includes('canvasDelete'), 'canvas in-place scene + delete');
+assert(!appJs.includes('getSim(match'), 'canvas run does not load a lesson sim module');
 assert(!indexHtml.includes('immspfee-education-logo'), 'index has no education logo asset');
 assert(!/class="brand"/.test(indexHtml), 'header has no brand cell');
 assert(!indexHtml.includes('IMMSPFEE Education</a>'), 'header has no text wordmark');
@@ -600,8 +599,8 @@ assert(!/ready:\s*'Ready'/.test(i18nJs), 'i18n has no Ready chip string');
 assert(!/exam:\s*'Exam'/.test(i18nJs), 'i18n has no Exam chip string');
 assert(i18nJs.includes('simLoading') && i18nJs.includes('simLoadFail'), 'i18n loading / fail strings');
 assert(i18nJs.includes("freeLab: 'Canvas'") && i18nJs.includes("freeLab: '画布'"), 'canvas chrome EN/ZH');
-assert(i18nJs.includes('canvasRun') && i18nJs.includes('canvasStop'), 'canvas run/stop i18n');
-assert(appJs.includes('startCanvasExperiment') && appJs.includes('paramsFromCanvas'), 'canvas starts live sim from assembly');
+assert(i18nJs.includes('canvasRun') && i18nJs.includes('canvasDelete'), 'canvas run/delete i18n');
+assert(appJs.includes('startCanvasExperiment') && appJs.includes('inferScene'), 'canvas runs in-place scene physics');
 assert(i18nJs.includes("placement: 'Place gear'") && i18nJs.includes("placement: '摆放'"), 'placement EN/ZH');
 assert(i18nJs.includes('guidedSetup') && i18nJs.includes('guidedReset'), 'guided setup i18n');
 const curriculaIndex = readFileSync(new URL('../js/curricula/index.js', import.meta.url), 'utf8');

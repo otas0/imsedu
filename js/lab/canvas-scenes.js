@@ -478,7 +478,7 @@ function scenePlaneMirror(items, lang) {
       ro('Image distance', '像距', `${phys.imageD.toFixed(1)} cm`),
       ro('Image', '像', L(lang, '虚像 · 正立 · 等大 · 左右相反', 'virtual, erect, same size, laterally reversed')),
       ro('Law', '定律', L(lang, '像距等于物距', 'image distance equals object distance')),
-      ...(match ? [ro('Place', '摆放', matchOk
+      ...(match ? [ro('Align', '对齐', matchOk
         ? L(lang, '像侧已对准', 'match aligned')
         : L(lang, '把像侧蜡烛拖到虚像处', 'drag match candle onto the image'))] : []),
     ],
@@ -514,7 +514,7 @@ function sceneConvexLens(items, lang) {
       ...(rail ? [ro('Rail', '光具座', aligned
         ? L(lang, '已对齐光轴', 'on optical axis')
         : L(lang, '离轴（拖到光具座高度）', 'off-axis — drag to rail height'))] : [
-        ro('Place', '摆放', aligned
+        ro('Align', '对齐', aligned
           ? L(lang, '物镜共轴', 'object & lens co-axial')
           : L(lang, '请水平对齐物与透镜', 'align object and lens horizontally'))]),
     ],
@@ -671,7 +671,7 @@ function sceneLever(items, lang) {
       score: 5,
       placementOk: false,
       readout: [
-        ro('Place', '摆放', L(lang, '把砝码/木块放到杠杆两端', 'set loads on both sides of the beam')),
+        ro('Align', '对齐', L(lang, '把砝码/木块放到杠杆两端', 'set loads on both sides of the beam')),
       ],
       draw(ctx) {
         dashLine(ctx, beam.x, beam.y - 36, beam.x, beam.y + 36, MUTED, 1);
@@ -1339,7 +1339,7 @@ function sceneCircuit(items, lang) {
         ro('I', '电流 I', `${I.toFixed(2)} A`),
         ro('V_lamp', '灯两端电压', `${Vlamp.toFixed(2)} V`),
         ro('Law', '定律', 'I = U / R'),
-      ] : [ro('Place', '摆放', L(lang, '把电源、开关、灯摆成一条支路', 'place cell, switch, lamp on one branch'))]),
+      ] : [ro('Align', '对齐', L(lang, '把电源、开关、灯靠成一条支路', 'cluster cell, switch, lamp on one branch'))]),
       ...(placementOk && R ? [ro('R', '外电阻 R', `${Rextra.toFixed(1)} Ω`), ro('V_R', '电阻电压', `${VR.toFixed(2)} V`)] : []),
       ...(placementOk && ammeter ? [ro('Ammeter', '电流表', `${I.toFixed(2)} A`)] : []),
       ...(placementOk && voltmeter ? [ro('Voltmeter', '电压表（灯）', Vnear

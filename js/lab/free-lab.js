@@ -442,7 +442,7 @@ function maybeAutoLive(state) {
 
 function prioritizeReadout(rows) {
   if (!rows?.length) return [];
-  const placeRe = /Place|摆放|Rail|光具座|Hang|悬挂|Screen|光屏|Switch|开关|Probe|探头|Path|通路/;
+  const placeRe = /Align|对齐|Rail|光具座|Hang|悬挂|Screen|光屏|Switch|开关|Probe|探头|Path|通路/;
   const lawRe = /Law|定律|θ|I\b|F₁|F =|u\b|v\b|Snell|斯涅尔|d′|像距/;
   const place = [];
   const law = [];
@@ -785,7 +785,7 @@ function drawStatusBar(ctx, w, h, state, lang) {
       const text = `${key} ${row.value}`;
       const tw = ctx.measureText(text).width + 14;
       if (chipX + tw > maxChipX) break;
-      const placeish = /Place|摆放|Rail|光具座|Hang|Path|通路|离轴|未/.test(`${row.en}${row.zh}${row.value}`);
+      const placeish = /Align|对齐|Rail|光具座|Hang|Path|通路|离轴|未/.test(`${row.en}${row.zh}${row.value}`);
       const lawish = /Law|定律|I =|F₁L₁|θᵢ =|1\/u/.test(`${row.en}${row.zh}${row.value}`);
       ctx.fillStyle = placeish
         ? 'rgba(196,73,29,0.12)'
@@ -802,7 +802,7 @@ function drawStatusBar(ctx, w, h, state, lang) {
     ctx.font = '11px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText(L(lang, '摆放到位 — 点开展开标注看定律', 'Placed — show labels for the law'), barX + 12, chipY);
+    ctx.fillText(L(lang, '器材就位 — 点开展开标注看定律', 'Ready — show labels for the law'), barX + 12, chipY);
   }
 
   const on = !!state.live;
@@ -991,8 +991,8 @@ export function drawFreeLab(ctx, w, h, state, lang) {
   ctx.fillText(
     L(
       lang,
-      '摆放到位后自动展开定律 · 拖近光具座/端子吸附 · ⌘Z 撤销',
-      'Good placement opens theory · snap to rail/terminals · ⌘Z undo',
+      '就位后自动展开定律 · 拖近光具座/端子吸附 · ⌘Z 撤销',
+      'Ready setup opens theory · snap to rail/terminals · ⌘Z undo',
     ),
     TOOLBAR_W + 16,
     40,

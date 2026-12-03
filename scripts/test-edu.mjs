@@ -755,9 +755,9 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
   assert(appJs.includes('scenePlacementOk') || true, 'placement-ok helper exported for auto-live');
 }
 assert(appJs.includes("parts[0] === 'lab'") && appJs.includes('enterFreeLab'), 'app wires #/lab free canvas');
-assert(appJs.includes('enterPlacement') && appJs.includes("=== 'setup'") && appJs.includes('inPlacementMode'), 'app wires separate placement mode');
-assert(appJs.includes('drawGuidedBench') && !appJs.includes('needsGuidedSetup'), 'placement is not gated inside Experiment');
-assert(appJs.includes('ensureLabChromeButtons') && appJs.includes("id = 'placement'"), 'app mounts placement chrome button');
+assert(!appJs.includes('enterPlacement') && !appJs.includes('inPlacementMode') && !appJs.includes('drawGuidedBench'), 'placement mode removed from app');
+assert(appJs.includes("parts[2] === 'setup'") && appJs.includes('enterFreeLab'), 'legacy #/…/setup opens free canvas');
+assert(appJs.includes('ensureLabChromeButtons') && !appJs.includes("id = 'placement'"), 'no placement chrome button');
 assert(appJs.includes('freeLabScroll'), 'app wires free-lab toolbar wheel scroll');
 assert(appJs.includes('inferScene') && appJs.includes('canvasDelete'), 'canvas in-place scene + delete');
 assert(!appJs.includes('getSim(match'), 'canvas run does not load a lesson sim module');
@@ -789,8 +789,8 @@ assert(i18nJs.includes('simLoading') && i18nJs.includes('simLoadFail'), 'i18n lo
 assert(i18nJs.includes("freeLab: 'Canvas'") && i18nJs.includes("freeLab: '画布'"), 'canvas chrome EN/ZH');
 assert(i18nJs.includes('canvasRun') && i18nJs.includes('canvasDelete'), 'canvas run/delete i18n');
 assert(appJs.includes('startCanvasExperiment') && appJs.includes('inferScene'), 'canvas runs in-place scene physics');
-assert(i18nJs.includes("placement: 'Place gear'") && i18nJs.includes("placement: '摆放'"), 'placement EN/ZH');
-assert(i18nJs.includes('guidedSetup') && i18nJs.includes('guidedReset'), 'guided setup i18n');
+assert(!i18nJs.includes("placement: '摆放'") && !i18nJs.includes('guidedSetup'), 'placement / guided-setup i18n removed');
+assert(!i18nJs.includes('摆放'), 'i18n has no 摆放 copy');
 const curriculaIndex = readFileSync(new URL('../js/curricula/index.js', import.meta.url), 'utf8');
 assert(curriculaIndex.includes('?v=__BUILD__'), 'curricula entry imports use stamped bust');
 const swJs = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');

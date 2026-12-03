@@ -1195,21 +1195,140 @@ function sceneSound(items, lang) {
   };
 }
 
+/** Collect item ids claimed by a scene so leftover gear can form other scenes. */
+function claimIds(kind, items) {
+  const ids = (...parts) => [...new Set(parts.filter((p) => p?.id).map((p) => p.id))];
+  const near = (anchor, list, r = 160) => {
+    if (!anchor) return [];
+    return list
+      .filter((it) => Math.hypot(it.x - anchor.x, it.y - anchor.y) <= r)
+      .sort((a, b) => Math.hypot(a.x - anchor.x, a.y - anchor.y) - Math.hypot(b.x - anchor.x, b.y - anchor.y));
+  };
+  switch (kind) {
+    case 'plane-mirror': {
+      const m = one(items, 'planeMirror') || one(items, 'glassPlate');
+      const candles = near(m, many(items, 'candle'), 220);
+      if (m?.equip === 'glassPlate') return ids(m, ...candles.slice(0, 2));
+      return ids(m, candles[0] || one(items, 'candle'));
+    }
+    case 'reflection':
+      return ids(one(items, 'planeMirror'), near(one(items, 'planeMirror'), many(items, 'candle'), 220)[0]);
+    case 'refraction':
+      return ids(one(items, 'glassPlate'), near(one(items, 'glassPlate'), many(items, 'candle'), 220)[0]);
+    case 'convex-lens': {
+      const lens = one(items, 'convexLens');
+      return ids(lens, near(lens, many(items, 'candle'), 220)[0], near(lens, many(items, 'screen'), 220)[0]);
+    }
+    case 'vision': {
+      const lens = one(items, 'concaveLens');
+      return ids(lens, near(lens, many(items, 'candle'), 220)[0]);
+    }
+    case 'pinhole': {
+      const hole = one(items, 'pinholeCard');
+      return ids(hole, near(hole, many(items, 'candle'), 220)[0], near(hole, many(items, 'screen'), 220)[0]);
+    }
+    case 'circuit': {
+      const cell = one(items, 'cell');
+      return ids(
+        cell,
+        near(cell, many(items, 'lamp'), 260)[0] || one(items, 'lamp'),
+        near(cell, many(items, 'switch'), 260)[0],
+        near(cell, many(items, 'resistor'), 260)[0],
+        near(cell, many(items, 'rheostat'), 260)[0],
+      );
+    }
+    case 'lever': {
+      const beam = one(items, 'lever');
+      const loads = near(beam, [...many(items, 'weight'), ...many(items, 'block')], 180);
+      return ids(beam, ...(loads.length ? loads.slice(0, 4) : []));
+    }
+    case 'pulley': {
+      const pulleys = many(items, 'pulley');
+      const load = near(pulleys[0], many(items, 'weight'), 200)[0] || one(items, 'weight');
+      return ids(...pulleys, load);
+    }
+    case 'buoyancy-weigh': {
+      const scale = one(items, 'springScale');
+      return ids(
+        scale,
+        near(scale, many(items, 'beaker'), 200)[0] || one(items, 'beaker'),
+        near(scale, many(items, 'block'), 200)[0] || one(items, 'block'),
+      );
+    }
+    case 'friction': {
+      const block = one(items, 'block');
+      return ids(
+        block,
+        near(block, many(items, 'springScale'), 180)[0] || one(items, 'springScale'),
+        near(block, many(items, 'surface'), 180)[0],
+      );
+    }
+    case 'spring-scale': {
+      const scale = one(items, 'springScale');
+      const load = near(scale, [...many(items, 'weight'), ...many(items, 'block')], 180)[0];
+      return ids(scale, load);
+    }
+    case 'density-lab': {
+      const cyl = one(items, 'cylinder');
+      return ids(cyl, near(cyl, many(items, 'block'), 180)[0] || one(items, 'block'));
+    }
+    case 'archimedes': {
+      const can = one(items, 'overflowCan');
+      return ids(
+        can,
+        near(can, many(items, 'block'), 180)[0] || one(items, 'block'),
+        near(can, many(items, 'cylinder'), 200)[0],
+      );
+    }
+    case 'float-sink': {
+      const beaker = one(items, 'beaker');
+      return ids(beaker, near(beaker, many(items, 'block'), 120)[0] || one(items, 'block'));
+    }
+    case 'solid-pressure': {
+      const pad = one(items, 'surface');
+      return ids(near(pad, many(items, 'block'), 120)[0] || one(items, 'block'), pad);
+    }
+    case 'atmosphere':
+      return ids(one(items, 'beaker'), one(items, 'cylinder'));
+    case 'melting':
+    case 'boiling':
+      return ids(one(items, 'beaker'), one(items, 'thermometer'));
+    case 'liquid-pressure':
+      return ids(one(items, 'beaker'));
+    case 'balance': {
+      const bal = one(items, 'balance');
+      return ids(bal, near(bal, many(items, 'block'), 140)[0], near(bal, many(items, 'weight'), 140)[0]);
+    }
+    case 'ruler': {
+      const ruler = one(items, 'ruler');
+      return ids(ruler, near(ruler, many(items, 'block'), 160)[0]);
+    }
+    case 'stopwatch':
+      return ids(one(items, 'stopwatch'));
+    case 'thermometer':
+      return ids(one(items, 'thermometer'));
+    case 'bar-magnet':
+      return ids(one(items, 'barMagnet'));
+    case 'sound-wave':
+      return ids(one(items, 'block'));
+    default:
+      return [];
+  }
+}
+
 /**
- * Infer the best on-canvas scene. Optics reflection/refraction are preferred
- * when their gear is present with clear priority rules.
+ * Pick a single scene from a gear pool (does not recurse into leftovers).
  */
-export function inferScene(items, lang = 'zh', probes = null) {
+function inferOneScene(items, lang, probes) {
+  if (!items.length) return null;
   const candles = many(items, 'candle');
   const plane = one(items, 'planeMirror');
   const glass = one(items, 'glassPlate');
 
   // --- Optics priority ---
-  // 1) Dual-candle + glass → imaging (textbook).
   if (glass && candles.length >= 2) {
     return scenePlaneMirror(items, lang);
   }
-  // 2) Candle + plane mirror → imaging (with reflection construction when live).
   if (plane && candles.length >= 1) {
     const imaging = scenePlaneMirror(items, lang);
     const refl = sceneReflection(items, lang, probes);
@@ -1218,9 +1337,9 @@ export function inferScene(items, lang = 'zh', probes = null) {
         ...imaging,
         kind: 'plane-mirror',
         reflection: refl,
+        score: Math.max(imaging.score || 0, refl.score || 0, 6),
         draw(ctx, live) {
           imaging.draw?.(ctx, live);
-          // Always draw reflection rays for candle→mirror (complete reflection).
           refl.draw?.(ctx, true);
         },
         readout: [...imaging.readout, ...refl.readout],
@@ -1228,20 +1347,14 @@ export function inferScene(items, lang = 'zh', probes = null) {
     }
     return imaging || refl;
   }
-  // 3) Candle + glass plate → refraction (not imaging).
-  if (glass && candles.length === 1) {
-    return sceneRefraction(items, lang, probes);
-  }
-  // 4) Lone mirror / glass with synthetic aim → pure reflection / refraction.
+  if (glass && candles.length === 1) return sceneRefraction(items, lang, probes);
   if (plane && candles.length === 0) return sceneReflection(items, lang, probes);
   if (glass && candles.length === 0) return sceneRefraction(items, lang, probes);
 
-  // Lenses / pinhole
   if (one(items, 'convexLens') && candles.length) return sceneConvexLens(items, lang);
   if (one(items, 'concaveLens') && candles.length) return sceneConcaveLens(items, lang);
   if (one(items, 'pinholeCard') && candles.length) return scenePinhole(items, lang);
 
-  // Circuits / machines / fluids / measure / em
   const chain = [
     sceneCircuit,
     sceneLever,
@@ -1269,6 +1382,68 @@ export function inferScene(items, lang = 'zh', probes = null) {
     if (s) return s;
   }
   return null;
+}
+
+function composeScenes(scenes, lang) {
+  if (scenes.length === 1) return scenes[0];
+  const primary = scenes[0];
+  const n = scenes.length;
+  return {
+    kind: 'mixed',
+    simId: primary.simId,
+    title: {
+      zh: `${primary.title.zh} 等 ${n} 组`,
+      en: `${primary.title.en} + ${n - 1} more`,
+    },
+    score: scenes.reduce((a, s) => a + (s.score || 0), 0),
+    scenes,
+    lampOn: scenes.some((s) => s.lampOn),
+    switchClosed: scenes.some((s) => s.switchClosed),
+    probes: scenes.find((s) => s.probes?.aim)?.probes || null,
+    reflection: scenes.find((s) => s.reflection)?.reflection || null,
+    used: scenes.flatMap((s) => s.used || []),
+    readout: scenes.flatMap((s, i) => [
+      ro('Group', `组 ${i + 1}`, lang === 'en' ? s.title.en : s.title.zh),
+      ...(s.readout || []),
+    ]),
+    draw(ctx, live) {
+      for (const s of scenes) {
+        if (s.ghost) drawGhost(ctx, s.ghost, lang);
+        s.draw?.(ctx, live, lang);
+      }
+    },
+  };
+}
+
+/**
+ * Infer on-canvas scene(s). Mixed gear claims into parallel groups so a
+ * candle+mirror bench can still run a cell+lamp circuit beside it.
+ */
+export function inferScene(items, lang = 'zh', probes = null) {
+  let pool = items.slice();
+  const found = [];
+  const maxGroups = 8;
+  while (pool.length && found.length < maxGroups) {
+    const s = inferOneScene(pool, lang, probes);
+    if (!s) break;
+    const used = claimIds(s.kind, pool);
+    if (!used.length) break;
+    s.used = used;
+    found.push(s);
+    const drop = new Set(used);
+    pool = pool.filter((it) => !drop.has(it.id));
+  }
+  if (!found.length) return null;
+  found.sort((a, b) => (b.score || 0) - (a.score || 0));
+  return composeScenes(found, lang);
+}
+
+/** All non-overlapping scene groups (same peel as inferScene). */
+export function inferScenes(items, lang = 'zh', probes = null) {
+  const mixed = inferScene(items, lang, probes);
+  if (!mixed) return [];
+  if (mixed.kind === 'mixed' && mixed.scenes) return mixed.scenes;
+  return [mixed];
 }
 
 export function drawGhost(ctx, ghost, lang) {
@@ -1305,12 +1480,23 @@ export function drawGhost(ctx, ghost, lang) {
 
 export function drawSceneOverlay(ctx, scene, live, lang) {
   if (!scene) return;
+  if (scene.kind === 'mixed') {
+    scene.draw?.(ctx, live, lang);
+    return;
+  }
   if (scene.ghost) drawGhost(ctx, scene.ghost, lang);
   scene.draw?.(ctx, live, lang);
 }
 
 /** Hit-test synthetic aim probe for reflection/refraction. */
 export function hitAimProbe(scene, x, y) {
+  if (scene?.kind === 'mixed' && Array.isArray(scene.scenes)) {
+    for (const s of scene.scenes) {
+      const hit = hitAimProbe(s, x, y);
+      if (hit) return hit;
+    }
+    return null;
+  }
   const aim = scene?.probes?.aim || (scene?.src?.synthetic ? scene.src : null);
   if (!aim) return null;
   if (Math.hypot(x - aim.x, y - aim.y) <= 14) return aim;

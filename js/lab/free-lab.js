@@ -11,11 +11,12 @@ import {
 import {
   detectAssembly,
   inferScene,
+  inferScenes,
   drawSceneOverlay,
   hitAimProbe,
 } from './canvas-scenes.js?v=__BUILD__';
 
-export { detectAssembly, inferScene, drawSceneOverlay, hitAimProbe };
+export { detectAssembly, inferScene, inferScenes, drawSceneOverlay, hitAimProbe };
 
 function L(lang, zh, en) {
   return lang === 'en' ? en : zh;
@@ -220,8 +221,8 @@ function syncProbes(state, scene) {
 function drawEmptyTips(ctx, w, h, lang) {
   const tips = [
     { zh: '蜡烛 + 平面镜 → 虚像与反射', en: 'Candle + mirror → image & reflection' },
-    { zh: '蜡烛 + 玻璃板 → 折射 / 斯涅尔', en: 'Candle + glass → Snell refraction' },
-    { zh: '电源 + 灯泡 → 通路亮灯', en: 'Cell + lamp → closed path lights' },
+    { zh: '电源 + 灯泡 → 通路亮灯（可与光学并存）', en: 'Cell + lamp → lights (mix with optics)' },
+    { zh: '多组器材可同时放在同一台面', en: 'Several assemblies can share one bench' },
   ];
   const x0 = TOOLBAR_W + 28;
   const y0 = h * 0.38;
@@ -396,8 +397,8 @@ export function drawFreeLab(ctx, w, h, state, lang) {
   ctx.fillText(
     L(
       lang,
-      '拖入即仿真 · 对齐会吸附 · 点选可删 · 反射/折射可拖入射点',
-      'Place to simulate · snap while dragging · select to delete · drag aim for reflection/refraction',
+      '可混合多组器材 · 对齐吸附 · 点选可删 · 反射/折射可拖入射点',
+      'Mix assemblies freely · snap while dragging · select to delete · drag aim for reflection/refraction',
     ),
     TOOLBAR_W + 16,
     40,

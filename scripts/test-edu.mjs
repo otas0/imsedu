@@ -618,6 +618,20 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
   freeLabPointer({ type: 'up', x: 210, y: 186 }, free, 640, 400);
   const candle = free.items.find((e) => e.equip === 'candle');
   assert(candle && Math.abs(candle.y - 180) <= 1, 'canvas snaps gear to peer height while dragging');
+  free.items = [
+    { id: 'c', equip: 'candle', x: 180, y: 160 },
+    { id: 'm', equip: 'planeMirror', x: 280, y: 160 },
+    { id: 'cell', equip: 'cell', x: 420, y: 260 },
+    { id: 'lamp', equip: 'lamp', x: 520, y: 260 },
+    { id: 'mag', equip: 'barMagnet', x: 200, y: 320 },
+  ];
+  const mixed = inferScene(free.items, 'zh');
+  assert(mixed?.kind === 'mixed' && mixed.scenes?.length >= 2, 'mixed gear yields parallel scene groups');
+  const kinds = new Set(mixed.scenes.map((s) => s.kind));
+  assert(kinds.has('plane-mirror') && kinds.has('circuit'), 'optics + circuit run together on one bench');
+  assert(kinds.has('bar-magnet'), 'magnet stays active beside other assemblies');
+  assert(mixed.lampOn, 'mixed scene preserves circuit lamp-on');
+  assert(typeof mixed.draw === 'function', 'mixed scene draws every group overlay');
 }
 assert(appJs.includes("parts[0] === 'lab'") && appJs.includes('enterFreeLab'), 'app wires #/lab free canvas');
 assert(appJs.includes('enterPlacement') && appJs.includes("=== 'setup'") && appJs.includes('inPlacementMode'), 'app wires separate placement mode');

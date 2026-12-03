@@ -514,6 +514,9 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
 assert(!indexHtml.includes('immspfee-education-logo'), 'index has no education logo asset');
 assert(!/class="brand"/.test(indexHtml), 'header has no brand cell');
 assert(!indexHtml.includes('IMMSPFEE Education</a>'), 'header has no text wordmark');
+assert(!/<title>\s*IMMSPFEE Education\s*<\/title>/.test(indexHtml), 'document title has no IMMSPFEE Education wordmark');
+assert(!/rel=["'](?:shortcut )?icon["']/.test(indexHtml), 'index declares no favicon link');
+assert(!/rel=["']apple-touch-icon["']/.test(indexHtml), 'index declares no apple-touch-icon');
 const posterCopy = readFileSync(new URL('../docs/promo/poster-copy.js', import.meta.url), 'utf8');
 assert(posterCopy.includes("LIVE = 'https://otas0.github.io/imsedu/'"), 'poster LIVE URL is imsedu');
 assert(!posterCopy.includes('immspfee-edu'), 'poster copy drops old Pages path');
@@ -540,6 +543,8 @@ assert(swJs.includes('./js/curricula/index.js'), 'SW precache includes curricula
 assert(swJs.includes('./js/sims/registry.js'), 'SW precache includes registry');
 assert(swJs.includes("/imsedu'"), 'SW treats /imsedu as code path');
 assert(!swJs.includes('/immspfee-edu'), 'SW drops old Pages path');
+assert(!swJs.includes('./favicon.ico'), 'SW precache drops favicon.ico');
+assert(!swJs.includes('blank-tab'), 'SW precache drops blank-tab icons');
 const stamp = readFileSync(new URL('../scripts/stamp-build.mjs', import.meta.url), 'utf8');
 assert(stamp.includes('js/curricula/index.js'), 'stamp required list includes curricula');
 assert(stamp.includes('opt-in'), 'stamp policy documents opt-in tokens');

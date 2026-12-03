@@ -39,7 +39,10 @@ import {
   startCanvasLive,
   deleteSelected,
   undoFreeLab,
+  redoFreeLab,
   duplicateSelected,
+  persistFreeLab,
+  restoreFreeLab,
   detectAssembly,
   inferScene,
   focusedReadout,
@@ -297,7 +300,7 @@ function enterFreeLab() {
   playing = false;
   ui.drag = null;
   if (guidedState) guidedState.drag = null;
-  stopCanvasLive(freeLabState);
+  if (!freeLabState.items.length) restoreFreeLab(freeLabState);
   writeHash();
   render();
 }
@@ -902,6 +905,7 @@ function renderTeach() {
       del.textContent = t(lang, 'canvasDelete');
       del.addEventListener('click', () => {
         if (deleteSelected(freeLabState)) {
+          persistFreeLab(freeLabState);
           draw();
           renderTeach();
         }
@@ -913,6 +917,7 @@ function renderTeach() {
       dup.textContent = t(lang, 'canvasDuplicate');
       dup.addEventListener('click', () => {
         if (duplicateSelected(freeLabState)) {
+          persistFreeLab(freeLabState);
           draw();
           renderTeach();
         }
@@ -937,11 +942,26 @@ function renderTeach() {
       undo.textContent = t(lang, 'canvasUndo');
       undo.addEventListener('click', () => {
         if (undoFreeLab(freeLabState)) {
+          persistFreeLab(freeLabState);
           draw();
           renderTeach();
         }
       });
       body.appendChild(undo);
+    }
+    if (freeLabState.redo?.length) {
+      const redo = document.createElement('button');
+      redo.type = 'button';
+      redo.className = 'ghost';
+      redo.textContent = t(lang, 'canvasRedo');
+      redo.addEventListener('click', () => {
+        if (redoFreeLab(freeLabState)) {
+          persistFreeLab(freeLabState);
+          draw();
+          renderTeach();
+        }
+      });
+      body.appendChild(redo);
     }
     const clearBtn = document.createElement('button');
     clearBtn.type = 'button';
@@ -1464,6 +1484,7 @@ function handleCanvasPointerResult(r) {
     return;
   }
   if (r.changed) {
+    persistFreeLab(freeLabState);
     draw();
     renderTeach();
   }
@@ -1563,6 +1584,7 @@ window.addEventListener('keydown', (ev) => {
     if (ev.key === 'Backspace' || ev.key === 'Delete') {
       if (deleteSelected(freeLabState)) {
         ev.preventDefault();
+        persistFreeLab(freeLabState);
         draw();
         renderTeach();
       }
@@ -1572,6 +1594,7 @@ window.addEventListener('keydown', (ev) => {
     if (keyRes.consumed) {
       ev.preventDefault();
       if (keyRes.changed) {
+        persistFreeLab(freeLabState);
         draw();
         renderTeach();
       }

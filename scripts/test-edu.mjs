@@ -651,6 +651,38 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
   assert(nudged.changed && free.items[0].x > 200, 'arrow key nudges selected gear');
   assert(focusedReadout(mixed, 0).length >= 1, 'focused readout returns active group rows');
   assert(appJs.includes('freeLabKey') && appJs.includes('focusedReadout'), 'app wires canvas focus/undo keys');
+  const { redoFreeLab, placeEquipAt, cycleFocus, persistFreeLab, restoreFreeLab } = await import('../js/lab/free-lab.js');
+  free.items = [{ id: 'sw', equip: 'stopwatch', x: 300, y: 200, props: { t: 0 } }];
+  free.selectedId = 'sw';
+  free.drag = null;
+  freeLabPointer({ type: 'down', x: 300, y: 200 }, free, 640, 400);
+  freeLabPointer({ type: 'up', x: 300, y: 200 }, free, 640, 400);
+  assert(free.items[0].props?.t === 1, 'click stopwatch advances one second');
+  free.items = [
+    { id: 'cell', equip: 'cell', x: 200, y: 200 },
+    { id: 'lamp', equip: 'lamp', x: 320, y: 200 },
+    { id: 'sw', equip: 'switch', x: 260, y: 200, props: { closed: true } },
+  ];
+  assert(inferScene(free.items, 'zh')?.lampOn, 'closed switch keeps lamp on');
+  free.items[2].props.closed = false;
+  assert(!inferScene(free.items, 'zh')?.lampOn, 'open switch turns lamp off');
+  free.history = [];
+  free.redo = [];
+  free.items = [{ id: 'a', equip: 'candle', x: 200, y: 180 }];
+  free.selectedId = 'a';
+  duplicateSelected(free);
+  undoFreeLab(free);
+  assert(redoFreeLab(free) && free.items.length === 2, 'canvas redo restores undone duplicate');
+  free.focusIdx = 0;
+  free.scene = mixed;
+  assert(cycleFocus(free, 1) && free.focusIdx === 1, 'Tab cycles mixed-scene focus');
+  const stash = createFreeLabState();
+  stash.items = [{ id: 'r', equip: 'ruler', x: 220, y: 180 }];
+  persistFreeLab(stash);
+  const loaded = createFreeLabState();
+  assert(restoreFreeLab(loaded) && loaded.items[0]?.equip === 'ruler', 'canvas bench persists to localStorage');
+  assert(appJs.includes('persistFreeLab') && appJs.includes('restoreFreeLab'), 'app persists canvas bench');
+  assert(appJs.includes('canvasRedo') || i18nJs.includes('canvasRedo'), 'redo i18n present');
 }
 assert(appJs.includes("parts[0] === 'lab'") && appJs.includes('enterFreeLab'), 'app wires #/lab free canvas');
 assert(appJs.includes('enterPlacement') && appJs.includes("=== 'setup'") && appJs.includes('inPlacementMode'), 'app wires separate placement mode');

@@ -961,7 +961,8 @@ function sceneRuler(items, lang) {
       const x0 = Math.min(ruler.x, obj.x);
       const x1 = Math.max(ruler.x, obj.x);
       dashLine(ctx, x0, ruler.y - 18, x1, ruler.y - 18, RAY, 1.5);
-      if (live) label(ctx, `${out.reading.toFixed(2)} cm`, (x0 + x1) / 2, ruler.y - 30, SEC, 11, 'center');
+      label(ctx, `${out.reading.toFixed(2)} cm`, (x0 + x1) / 2, ruler.y - 30, SEC, 11, 'center');
+      if (live) label(ctx, L(lang, '估读到分度值下一位', 'estimate one digit past division'), (x0 + x1) / 2, ruler.y - 44, MUTED, 10, 'center');
     },
   };
 }
@@ -969,7 +970,8 @@ function sceneRuler(items, lang) {
 function sceneStopwatch(items, lang) {
   const watch = one(items, 'stopwatch');
   if (!watch) return null;
-  const out = stopwatchReading({ t: 12.36 });
+  const t = Math.max(0, Number(watch.props?.t) || 0);
+  const out = stopwatchReading({ t });
   return {
     kind: 'stopwatch',
     simId: 'stopwatch',
@@ -978,14 +980,26 @@ function sceneStopwatch(items, lang) {
     readout: [
       ro('t', '时间', `${out.t.toFixed(2)} s`),
       ro('Reading', '读数', `${out.reading.toFixed(2)} s`),
+      ro('Hint', '操作', L(lang, '单击秒表 +1 s', 'click watch +1 s')),
     ],
+    draw(ctx, live) {
+      label(ctx, `${out.reading.toFixed(2)} s`, watch.x, watch.y + 28, SEC, 12, 'center');
+      if (live) label(ctx, L(lang, '单击计时', 'click to count'), watch.x, watch.y - 28, MUTED, 10, 'center');
+    },
   };
 }
 
 function sceneThermometer(items, lang) {
   const th = one(items, 'thermometer');
   if (!th) return null;
-  const out = thermometerReading({ T: 36.5, Tmin: -20, Tmax: 100 });
+  // Ambient 20 °C; nearby candle / beaker raise T from teaching contact.
+  let T = 20;
+  const candle = one(items, 'candle');
+  const beaker = one(items, 'beaker');
+  if (beaker && Math.hypot(beaker.x - th.x, beaker.y - th.y) < 70) T = 80;
+  else if (candle && Math.hypot(candle.x - th.x, candle.y - th.y) < 90) T = 48;
+  if (th.props?.T != null && Number.isFinite(th.props.T)) T = th.props.T;
+  const out = thermometerReading({ T, Tmin: -20, Tmax: 100 });
   return {
     kind: 'thermometer',
     simId: 'thermometer',
@@ -994,7 +1008,16 @@ function sceneThermometer(items, lang) {
     readout: [
       ro('T', '温度', `${out.T.toFixed(1)} °C`),
       ro('Reading', '读数', `${out.reading.toFixed(1)} °C`),
+      ro('Probe', '探头', beaker && Math.hypot(beaker.x - th.x, beaker.y - th.y) < 70
+        ? L(lang, '近烧杯', 'near beaker')
+        : candle && Math.hypot(candle.x - th.x, candle.y - th.y) < 90
+          ? L(lang, '近蜡烛', 'near candle')
+          : L(lang, '室温', 'room')),
     ],
+    draw(ctx, live) {
+      label(ctx, `${out.reading.toFixed(1)} °C`, th.x + 22, th.y, RAY, 11, 'left');
+      if (live && T > 25) label(ctx, L(lang, '受热升高', 'heated'), th.x, th.y + 40, MUTED, 10, 'center');
+    },
   };
 }
 
@@ -1129,7 +1152,10 @@ function sceneCircuit(items, lang) {
   const sw = one(items, 'switch');
   const midX = (cell.x + lamp.x) / 2;
   const midY = (cell.y + lamp.y) / 2;
-  const open = sw ? Math.hypot(sw.x - midX, sw.y - midY) > 90 : false;
+  // Switch: props.closed toggles by click; far from branch still counts as open.
+  const far = sw ? Math.hypot(sw.x - midX, sw.y - midY) > 110 : false;
+  const closed = sw ? (sw.props?.closed !== false && !far) : true;
+  const open = !closed;
   const R = one(items, 'resistor') || one(items, 'rheostat');
   const ammeter = one(items, 'ammeter');
   const voltmeter = one(items, 'voltmeter');
@@ -1234,8 +1260,9 @@ function claimIds(kind, items) {
     case 'plane-mirror': {
       const m = one(items, 'planeMirror') || one(items, 'glassPlate');
       const candles = near(m, many(items, 'candle'), 220);
-      if (m?.equip === 'glassPlate') return ids(m, ...candles.slice(0, 2));
-      return ids(m, candles[0] || one(items, 'candle'));
+      const rail = near(m, many(items, 'opticalRail'), 120)[0];
+      if (m?.equip === 'glassPlate') return ids(m, ...candles.slice(0, 2), rail);
+      return ids(m, candles[0] || one(items, 'candle'), rail);
     }
     case 'reflection':
       return ids(one(items, 'planeMirror'), near(one(items, 'planeMirror'), many(items, 'candle'), 220)[0]);
@@ -1344,8 +1371,11 @@ function claimIds(kind, items) {
     }
     case 'stopwatch':
       return ids(one(items, 'stopwatch'));
-    case 'thermometer':
-      return ids(one(items, 'thermometer'));
+    case 'thermometer': {
+      const th = one(items, 'thermometer');
+      // Don't steal a candle/beaker that belong to denser scenes — only claim the thermometer.
+      return ids(th);
+    }
     case 'bar-magnet':
       return ids(one(items, 'barMagnet'));
     case 'sound-wave':

@@ -35,9 +35,24 @@ function uid() {
 /** Selection outline (GeoGebra-like accent). */
 export const SELECT = '#2d70b3';
 
+const STORE_KEY = 'imsedu-edu-canvas-v1';
+/** Fallback when localStorage is missing (Node tests / private mode). */
+const _memStore = Object.create(null);
+
+function canvasStore() {
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage) return localStorage;
+  } catch { /* private mode */ }
+  return {
+    getItem: (k) => (_memStore[k] ?? null),
+    setItem: (k, v) => { _memStore[k] = String(v); },
+    removeItem: (k) => { delete _memStore[k]; },
+  };
+}
+
 export function createFreeLabState() {
   return {
-    /** @type {{ id: string, equip: string, x: number, y: number }[]} */
+    /** @type {{ id: string, equip: string, x: number, y: number, props?: object }[]} */
     items: [],
     drag: null,
     group: 'optics',
@@ -59,35 +74,116 @@ export function createFreeLabState() {
     focusIdx: 0,
     /** Clickable group chips in the status bar. */
     groupBtns: null,
-    /** Undo stack of bench snapshots. */
+    /** Undo / redo stacks of bench snapshots. */
     history: [],
+    redo: [],
+    /** Toolbar double-click tracking. */
+    lastToolbarTap: null,
   };
 }
 
 function cloneItems(items) {
-  return items.map((it) => ({ id: it.id, equip: it.equip, x: it.x, y: it.y }));
+  return items.map((it) => ({
+    id: it.id,
+    equip: it.equip,
+    x: it.x,
+    y: it.y,
+    props: it.props ? { ...it.props } : undefined,
+  }));
 }
 
-function pushHistory(state) {
-  if (!state.history) state.history = [];
-  state.history.push({
+function snapshotOf(state) {
+  return {
     items: cloneItems(state.items),
     selectedId: state.selectedId,
     probes: state.probes ? JSON.parse(JSON.stringify(state.probes)) : null,
     focusIdx: state.focusIdx || 0,
-  });
-  if (state.history.length > 40) state.history.shift();
+  };
 }
 
-export function undoFreeLab(state) {
-  if (!state.history?.length) return false;
-  const snap = state.history.pop();
+function applySnapshot(state, snap) {
   state.items = cloneItems(snap.items);
   state.selectedId = snap.selectedId;
   state.probes = snap.probes;
   state.focusIdx = snap.focusIdx || 0;
   state.drag = null;
   state.guides = null;
+}
+
+function pushHistory(state) {
+  if (!state.history) state.history = [];
+  state.history.push(snapshotOf(state));
+  if (state.history.length > 40) state.history.shift();
+  state.redo = [];
+}
+
+export function undoFreeLab(state) {
+  if (!state.history?.length) return false;
+  if (!state.redo) state.redo = [];
+  state.redo.push(snapshotOf(state));
+  applySnapshot(state, state.history.pop());
+  return true;
+}
+
+export function redoFreeLab(state) {
+  if (!state.redo?.length) return false;
+  if (!state.history) state.history = [];
+  state.history.push(snapshotOf(state));
+  if (state.history.length > 40) state.history.shift();
+  applySnapshot(state, state.redo.pop());
+  return true;
+}
+
+export function persistFreeLab(state) {
+  try {
+    canvasStore().setItem(STORE_KEY, JSON.stringify({
+      items: cloneItems(state.items),
+      probes: state.probes,
+      focusIdx: state.focusIdx || 0,
+      live: !!state.live,
+      group: state.group,
+    }));
+  } catch { /* quota / private mode */ }
+}
+
+export function restoreFreeLab(state) {
+  try {
+    const raw = canvasStore().getItem(STORE_KEY);
+    if (!raw) return false;
+    const data = JSON.parse(raw);
+    if (!Array.isArray(data.items)) return false;
+    state.items = cloneItems(data.items);
+    state.probes = data.probes || null;
+    state.focusIdx = data.focusIdx || 0;
+    state.live = !!data.live;
+    if (data.group !== undefined) state.group = data.group;
+    state.selectedId = null;
+    state.history = [];
+    state.redo = [];
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function placeEquipAt(state, equip, x, y) {
+  pushHistory(state);
+  const id = uid();
+  const placed = { id, equip, x, y };
+  if (equip === 'switch') placed.props = { closed: true };
+  if (equip === 'stopwatch') placed.props = { t: 0 };
+  state.items.push(placed);
+  snapItem(state, placed);
+  state.guides = null;
+  state.selectedId = id;
+  state.probes = null;
+  return id;
+}
+
+export function cycleFocus(state, dir = 1) {
+  const n = state.scene?.kind === 'mixed' ? state.scene.scenes?.length || 0 : 0;
+  if (n < 2) return false;
+  state.focusIdx = ((state.focusIdx || 0) + dir + n) % n;
   return true;
 }
 
@@ -97,7 +193,13 @@ export function duplicateSelected(state) {
   if (!it) return false;
   pushHistory(state);
   const id = uid();
-  state.items.push({ id, equip: it.equip, x: it.x + 24, y: it.y + 16 });
+  state.items.push({
+    id,
+    equip: it.equip,
+    x: it.x + 24,
+    y: it.y + 16,
+    props: it.props ? { ...it.props } : undefined,
+  });
   state.selectedId = id;
   return true;
 }
@@ -489,6 +591,32 @@ export function drawFreeLab(ctx, w, h, state, lang) {
       : (state.scene?.used || []),
   );
 
+  // Focus hull around the active assembly.
+  if (state.scene?.kind === 'mixed' && focusUsed.size) {
+    const pts = state.items.filter((it) => focusUsed.has(it.id));
+    if (pts.length) {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const it of pts) {
+        const def = EQUIPMENT[it.equip];
+        const hw = Math.max(16, (def?.w || 40) * 0.5);
+        const hh = Math.max(16, (def?.h || 40) * 0.5);
+        minX = Math.min(minX, it.x - hw);
+        minY = Math.min(minY, it.y - hh);
+        maxX = Math.max(maxX, it.x + hw);
+        maxY = Math.max(maxY, it.y + hh);
+      }
+      ctx.save();
+      ctx.strokeStyle = 'rgba(30,107,58,0.45)';
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(minX - 8, minY - 8, maxX - minX + 16, maxY - minY + 16);
+      ctx.restore();
+    }
+  }
+
   for (const it of state.items) {
     if (it.id === state.selectedId) drawSelectionHalo(ctx, it, state);
     const inFocus = !focusUsed.size || focusUsed.has(it.id) || state.scene?.kind !== 'mixed';
@@ -497,8 +625,20 @@ export function drawFreeLab(ctx, w, h, state, lang) {
     const opts = {
       lit: it.equip === 'candle' || (it.equip === 'lamp' && !!state.scene?.lampOn && inFocus),
     };
-    if (it.equip === 'switch') opts.closed = !!state.scene?.switchClosed;
+    if (it.equip === 'switch') {
+      opts.closed = it.props?.closed !== false && !!state.scene?.switchClosed;
+      if (it.props?.closed === false) opts.closed = false;
+      else if (it.props?.closed === true) opts.closed = true;
+    }
     drawEquipment(ctx, it.equip, it.x, it.y, opts);
+    if (it.id === state.selectedId) {
+      const def = EQUIPMENT[it.equip];
+      ctx.fillStyle = SELECT;
+      ctx.font = '11px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillText(def ? def.label(lang) : it.equip, it.x, it.y + Math.max(18, (def?.h || 36) * 0.45) + 6);
+    }
     ctx.restore();
   }
 
@@ -512,8 +652,8 @@ export function drawFreeLab(ctx, w, h, state, lang) {
   ctx.fillText(
     L(
       lang,
-      '混合多组 · 点组切换焦点 · ⌘Z 撤销 · 方向键微调 · ⌘D 复制',
-      'Mix groups · tap group to focus · ⌘Z undo · arrows nudge · ⌘D duplicate',
+      '双击工具投放 · Tab 切换组 · ⌘Z/⇧⌘Z 撤销重做 · 单击开关/秒表',
+      'Double-click tray to place · Tab cycles groups · ⌘Z/⇧⌘Z undo/redo · click switch/watch',
     ),
     TOOLBAR_W + 16,
     40,
@@ -629,6 +769,17 @@ export function freeLabPointer(ev, state, w, h) {
           if (row.bottom < layout.body.y || row.top > layout.body.y + layout.body.h) continue;
           const inRow = y >= row.top && y < row.bottom;
           if (inRow || hitScaledEquip(row.equip, row.x, row.y, x, y)) {
+            const now = Date.now();
+            const last = state.lastToolbarTap;
+            if (last && last.equip === row.equip && now - last.t < 400) {
+              // Double-click tray row → drop on bench center.
+              state.lastToolbarTap = null;
+              const cx = TOOLBAR_W + Math.max(80, (w - TOOLBAR_W) / 2);
+              const cy = Math.max(100, (h - 60) / 2);
+              placeEquipAt(state, row.equip, cx, cy);
+              return { consumed: true, changed: true };
+            }
+            state.lastToolbarTap = { equip: row.equip, t: now };
             state.drag = { fromToolbar: row.equip, equip: row.equip, px: x, py: y };
             state.selectedId = null;
             return { consumed: true, changed: true };
@@ -654,7 +805,17 @@ export function freeLabPointer(ev, state, w, h) {
       if (hitEquipment(it.equip, it.x, it.y, x, y)) {
         pushHistory(state);
         state.selectedId = it.id;
-        state.drag = { itemId: it.id, equip: it.equip, px: x, py: y, ox: it.x, oy: it.y };
+        state.drag = {
+          itemId: it.id,
+          equip: it.equip,
+          px: x,
+          py: y,
+          ox: it.x,
+          oy: it.y,
+          startX: x,
+          startY: y,
+          moved: false,
+        };
         state.items.splice(i, 1);
         state.items.push(it);
         syncFocusFromSelection(state);
@@ -677,8 +838,12 @@ export function freeLabPointer(ev, state, w, h) {
       return { consumed: true, changed: true };
     }
     if (state.drag.itemId) {
+      if (state.drag.startX != null
+        && Math.hypot(x - state.drag.startX, y - state.drag.startY) > 5) {
+        state.drag.moved = true;
+      }
       const it = state.items.find((e) => e.id === state.drag.itemId);
-      if (it) {
+      if (it && state.drag.moved) {
         it.x = x;
         it.y = y;
         snapItem(state, it);
@@ -701,12 +866,13 @@ export function freeLabPointer(ev, state, w, h) {
         pushHistory(state);
         const id = uid();
         const placed = { id, equip: drag.equip, x, y };
+        if (drag.equip === 'switch') placed.props = { closed: true };
+        if (drag.equip === 'stopwatch') placed.props = { t: 0 };
         state.items.push(placed);
         snapItem(state, placed);
         state.guides = null;
         state.selectedId = id;
         state.probes = null;
-        // Focus will sync after next infer on draw.
       }
       return { consumed: true, changed: true };
     }
@@ -717,6 +883,16 @@ export function freeLabPointer(ev, state, w, h) {
           state.items = state.items.filter((e) => e.id !== drag.itemId);
           if (state.selectedId === drag.itemId) state.selectedId = null;
           state.probes = null;
+        } else if (!drag.moved) {
+          // Click (no drag): interactive props.
+          if (it.equip === 'switch') {
+            if (!it.props) it.props = {};
+            it.props.closed = !(it.props.closed !== false);
+          } else if (it.equip === 'stopwatch') {
+            if (!it.props) it.props = {};
+            it.props.t = Math.round(((it.props.t || 0) + 1) * 100) / 100;
+          }
+          syncFocusFromSelection(state);
         } else {
           it.x = x;
           it.y = y;
@@ -758,6 +934,7 @@ export function clearFreeLab(state) {
   state.guides = null;
   state.focusIdx = 0;
   state.groupBtns = null;
+  persistFreeLab(state);
 }
 
 export function stopCanvasLive(state) {
@@ -785,12 +962,24 @@ export function deleteSelected(state) {
 export function freeLabKey(ev, state) {
   const mod = ev.metaKey || ev.ctrlKey;
   if (mod && (ev.key === 'z' || ev.key === 'Z')) {
+    if (ev.shiftKey) {
+      const ok = redoFreeLab(state);
+      return { consumed: true, changed: ok };
+    }
     if (undoFreeLab(state)) return { consumed: true, changed: true };
     return { consumed: true, changed: false };
+  }
+  if (mod && (ev.key === 'y' || ev.key === 'Y')) {
+    const ok = redoFreeLab(state);
+    return { consumed: true, changed: ok };
   }
   if (mod && (ev.key === 'd' || ev.key === 'D')) {
     if (duplicateSelected(state)) return { consumed: true, changed: true };
     return { consumed: true, changed: false };
+  }
+  if (ev.key === 'Tab') {
+    const ok = cycleFocus(state, ev.shiftKey ? -1 : 1);
+    return { consumed: ok, changed: ok };
   }
   const step = ev.shiftKey ? 10 : 2;
   if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight' || ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {

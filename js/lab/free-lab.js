@@ -62,7 +62,10 @@ export function createFreeLabState() {
     match: null,
     /** Inferred on-canvas scene (always computed). */
     scene: null,
+    /** Primary selection (last picked); kept in sync with selectedIds. */
     selectedId: null,
+    /** @type {string[]} Multi-select set (GeoGebra-style). */
+    selectedIds: [],
     /** Emphasize labels / construction marks on the active scene. */
     live: false,
     runBtn: null,
@@ -89,7 +92,41 @@ export function createFreeLabState() {
     joins: null,
     /** Partial-recipe seat hints. */
     seatHints: null,
+    /** Rubber-band marquee while dragging empty stage. */
+    marquee: null,
+    /** Soft snap to grid/peers (tool chrome toggle). */
+    snapOn: true,
+    /** Last pointer in stage coords (tool chrome). */
+    cursor: null,
+    /** In-memory clipboard for ⌘C / ⌘V (not persisted). */
+    clipboard: null,
   };
+}
+
+/** @returns {string[]} */
+export function selectionOf(state) {
+  const alive = (ids) => (ids || []).filter((id) => id && state.items.some((it) => it.id === id));
+  if (Array.isArray(state.selectedIds) && state.selectedIds.length) {
+    const keep = alive(state.selectedIds);
+    if (keep.length) return keep;
+  }
+  if (state.selectedId && state.items.some((it) => it.id === state.selectedId)) {
+    return [state.selectedId];
+  }
+  return [];
+}
+
+export function setSelection(state, ids) {
+  const uniq = [];
+  const seen = new Set();
+  for (const id of ids || []) {
+    if (!id || seen.has(id)) continue;
+    if (!state.items.some((it) => it.id === id)) continue;
+    seen.add(id);
+    uniq.push(id);
+  }
+  state.selectedIds = uniq;
+  state.selectedId = uniq.length ? uniq[uniq.length - 1] : null;
 }
 
 function cloneItems(items) {
@@ -106,6 +143,7 @@ function snapshotOf(state) {
   return {
     items: cloneItems(state.items),
     selectedId: state.selectedId,
+    selectedIds: selectionOf(state),
     probes: state.probes ? JSON.parse(JSON.stringify(state.probes)) : null,
     focusIdx: state.focusIdx || 0,
   };
@@ -113,11 +151,13 @@ function snapshotOf(state) {
 
 function applySnapshot(state, snap) {
   state.items = cloneItems(snap.items);
-  state.selectedId = snap.selectedId;
+  setSelection(state, snap.selectedIds || (snap.selectedId ? [snap.selectedId] : []));
   state.probes = snap.probes;
   state.focusIdx = snap.focusIdx || 0;
   state.drag = null;
   state.guides = null;
+  state.marquee = null;
+  state.joins = null;
 }
 
 function pushHistory(state) {
@@ -167,7 +207,7 @@ export function restoreFreeLab(state) {
     state.focusIdx = data.focusIdx || 0;
     state.live = !!data.live;
     if (data.group !== undefined) state.group = data.group;
-    state.selectedId = null;
+    setSelection(state, []);
     state.history = [];
     state.redo = [];
     return true;
@@ -186,7 +226,7 @@ export function placeEquipAt(state, equip, x, y, stage) {
   snapItem(state, placed, stage);
   clampItem(placed, stage?.w || state.stageW, stage?.h || state.stageH);
   state.guides = null;
-  state.selectedId = id;
+  setSelection(state, [id]);
   state.probes = null;
   return id;
 }
@@ -246,36 +286,156 @@ export function cycleFocus(state, dir = 1) {
 }
 
 export function duplicateSelected(state) {
-  if (!state.selectedId) return false;
-  const it = state.items.find((e) => e.id === state.selectedId);
-  if (!it) return false;
+  const ids = selectionOf(state);
+  if (!ids.length) return false;
+  const drafts = [];
+  for (const sid of ids) {
+    const it = state.items.find((e) => e.id === sid);
+    if (!it) continue;
+    drafts.push({
+      equip: it.equip,
+      x: it.x + 28,
+      y: it.y + 18,
+      props: it.props ? { ...it.props } : undefined,
+    });
+  }
+  if (!drafts.length) return false;
   pushHistory(state);
-  const id = uid();
-  const copy = {
-    id,
-    equip: it.equip,
-    x: it.x + 28,
-    y: it.y + 18,
-    props: it.props ? { ...it.props } : undefined,
-  };
-  state.items.push(copy);
-  snapItem(state, copy, { w: state.stageW, h: state.stageH });
-  clampItem(copy, state.stageW, state.stageH);
+  const created = [];
+  for (const d of drafts) {
+    const id = uid();
+    const copy = { id, ...d };
+    state.items.push(copy);
+    snapItem(state, copy, { w: state.stageW, h: state.stageH });
+    clampItem(copy, state.stageW, state.stageH);
+    created.push(id);
+  }
   state.guides = null;
-  state.selectedId = id;
+  setSelection(state, created);
   return true;
 }
 
-export function nudgeSelected(state, dx, dy) {
-  if (!state.selectedId) return false;
-  const it = state.items.find((e) => e.id === state.selectedId);
-  if (!it) return false;
+export function nudgeSelected(state, dx, dy, opts = {}) {
+  const ids = selectionOf(state);
+  if (!ids.length) return false;
   if (!state.drag) pushHistory(state);
-  it.x += dx;
-  it.y += dy;
-  snapItem(state, it, { w: state.stageW, h: state.stageH });
+  const skipSnap = !!opts.skipSnap || state.snapOn === false;
+  for (const sid of ids) {
+    const it = state.items.find((e) => e.id === sid);
+    if (!it) continue;
+    it.x += dx;
+    it.y += dy;
+    if (!skipSnap) snapItem(state, it, { w: state.stageW, h: state.stageH });
+    else clampItem(it, state.stageW, state.stageH);
+  }
+  state.guides = null;
+  return true;
+}
+
+export function selectAllFreeLab(state) {
+  if (!state.items.length) return false;
+  setSelection(state, state.items.map((it) => it.id));
+  return true;
+}
+
+export function copySelection(state) {
+  const ids = selectionOf(state);
+  if (!ids.length) return false;
+  state.clipboard = ids.map((sid) => {
+    const it = state.items.find((e) => e.id === sid);
+    return it
+      ? { equip: it.equip, x: it.x, y: it.y, props: it.props ? { ...it.props } : undefined }
+      : null;
+  }).filter(Boolean);
+  return state.clipboard.length > 0;
+}
+
+export function pasteClipboard(state) {
+  if (!state.clipboard?.length) return false;
+  pushHistory(state);
+  const created = [];
+  for (const raw of state.clipboard) {
+    const id = uid();
+    const copy = {
+      id,
+      equip: raw.equip,
+      x: raw.x + 28,
+      y: raw.y + 18,
+      props: raw.props ? { ...raw.props } : undefined,
+    };
+    state.items.push(copy);
+    snapItem(state, copy, { w: state.stageW, h: state.stageH });
+    clampItem(copy, state.stageW, state.stageH);
+    created.push(id);
+  }
+  // Shift clipboard so repeated paste fans out.
+  state.clipboard = state.clipboard.map((c) => ({ ...c, x: c.x + 28, y: c.y + 18, props: c.props ? { ...c.props } : undefined }));
+  setSelection(state, created);
+  state.guides = null;
+  return true;
+}
+
+/**
+ * Align selected gear. Modes: left|right|center|top|bottom|middle|hdist|vdist
+ */
+export function alignSelection(state, mode) {
+  const ids = selectionOf(state);
+  if (ids.length < 2) return false;
+  const pts = ids.map((id) => state.items.find((e) => e.id === id)).filter(Boolean);
+  if (pts.length < 2) return false;
+  pushHistory(state);
+  const xs = pts.map((p) => p.x);
+  const ys = pts.map((p) => p.y);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const midX = (minX + maxX) / 2;
+  const midY = (minY + maxY) / 2;
+  if (mode === 'left') pts.forEach((p) => { p.x = minX; });
+  else if (mode === 'right') pts.forEach((p) => { p.x = maxX; });
+  else if (mode === 'center') pts.forEach((p) => { p.x = midX; });
+  else if (mode === 'top') pts.forEach((p) => { p.y = minY; });
+  else if (mode === 'bottom') pts.forEach((p) => { p.y = maxY; });
+  else if (mode === 'middle') pts.forEach((p) => { p.y = midY; });
+  else if (mode === 'hdist') {
+    const sorted = [...pts].sort((a, b) => a.x - b.x);
+    const span = sorted[sorted.length - 1].x - sorted[0].x;
+    sorted.forEach((p, i) => {
+      p.x = sorted[0].x + (span * i) / (sorted.length - 1);
+    });
+  } else if (mode === 'vdist') {
+    const sorted = [...pts].sort((a, b) => a.y - b.y);
+    const span = sorted[sorted.length - 1].y - sorted[0].y;
+    sorted.forEach((p, i) => {
+      p.y = sorted[0].y + (span * i) / (sorted.length - 1);
+    });
+  } else return false;
+  for (const p of pts) clampItem(p, state.stageW, state.stageH);
+  state.guides = null;
+  return true;
+}
+
+export function moveSelectedTo(state, id, x, y) {
+  const it = state.items.find((e) => e.id === id);
+  if (!it) return false;
+  pushHistory(state);
+  it.x = x;
+  it.y = y;
+  if (state.snapOn !== false) snapItem(state, it, { w: state.stageW, h: state.stageH });
   clampItem(it, state.stageW, state.stageH);
   state.guides = null;
+  return true;
+}
+
+export function cycleItemSelection(state, dir = 1) {
+  if (!state.items.length) return false;
+  const ids = state.items.map((it) => it.id);
+  const cur = selectionOf(state);
+  let idx = cur.length === 1 ? ids.indexOf(cur[0]) : -1;
+  idx = (idx + dir + ids.length) % ids.length;
+  setSelection(state, [ids[idx]]);
+  syncFocusFromSelection(state);
   return true;
 }
 
@@ -394,19 +554,21 @@ function snapItem(state, it, stage) {
     guides.push({ kind: 'v', x: bestX });
   }
 
-  // Soft grid align when not already peer/rail locked on that axis.
-  if (!snappedX) {
-    const gx = Math.round(it.x / GRID) * GRID;
-    if (Math.abs(it.x - gx) <= 4) {
-      it.x = gx;
-      guides.push({ kind: 'v', x: gx });
+  // Soft grid align when snap is on and not already peer/rail locked.
+  if (state.snapOn !== false) {
+    if (!snappedX) {
+      const gx = Math.round(it.x / GRID) * GRID;
+      if (Math.abs(it.x - gx) <= 4) {
+        it.x = gx;
+        guides.push({ kind: 'v', x: gx });
+      }
     }
-  }
-  if (!snappedY) {
-    const gy = Math.round(it.y / GRID) * GRID;
-    if (Math.abs(it.y - gy) <= 4) {
-      it.y = gy;
-      guides.push({ kind: 'h', y: gy });
+    if (!snappedY) {
+      const gy = Math.round(it.y / GRID) * GRID;
+      if (Math.abs(it.y - gy) <= 4) {
+        it.y = gy;
+        guides.push({ kind: 'h', y: gy });
+      }
     }
   }
 
@@ -946,8 +1108,9 @@ export function drawFreeLab(ctx, w, h, state, lang) {
     }
   }
 
+  const selected = new Set(selectionOf(state));
   for (const it of state.items) {
-    if (it.id === state.selectedId) drawSelectionHalo(ctx, it, state);
+    if (selected.has(it.id)) drawSelectionHalo(ctx, it, state);
     const inFocus = !focusUsed.size || focusUsed.has(it.id) || state.scene?.kind !== 'mixed';
     ctx.save();
     if (!inFocus) ctx.globalAlpha = 0.55;
@@ -976,11 +1139,35 @@ export function drawFreeLab(ctx, w, h, state, lang) {
       ctx.font = '11px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'top';
-      ctx.fillText(def ? def.label(lang) : it.equip, it.x, it.y + Math.max(18, (def?.h || 36) * 0.45) + 6);
+      const xy = ` · (${Math.round(it.x)}, ${Math.round(it.y)})`;
+      ctx.fillText((def ? def.label(lang) : it.equip) + xy, it.x, it.y + Math.max(18, (def?.h || 36) * 0.45) + 6);
     }
     ctx.restore();
   }
 
+  if (state.marquee) {
+    const m = state.marquee;
+    const x0 = Math.min(m.x0, m.x1);
+    const y0 = Math.min(m.y0, m.y1);
+    const bw = Math.abs(m.x1 - m.x0);
+    const bh = Math.abs(m.y1 - m.y0);
+    ctx.save();
+    ctx.fillStyle = 'rgba(45,112,179,0.08)';
+    ctx.strokeStyle = 'rgba(45,112,179,0.65)';
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([4, 3]);
+    ctx.fillRect(x0, y0, bw, bh);
+    ctx.strokeRect(x0, y0, bw, bh);
+    ctx.restore();
+  }
+
+  // Tool chrome strip (GeoGebra-like status).
+  const nSel = selected.size;
+  const snapLabel = state.snapOn === false
+    ? L(lang, '吸附关', 'Snap off')
+    : L(lang, '吸附开', 'Snap on');
+  const cur = state.cursor;
+  const curTxt = cur ? `(${Math.round(cur.x)}, ${Math.round(cur.y)})` : '';
   ctx.fillStyle = INK;
   ctx.font = 'bold 13px "IBM Plex Sans", "Source Han Sans SC", sans-serif';
   ctx.textAlign = 'left';
@@ -991,8 +1178,8 @@ export function drawFreeLab(ctx, w, h, state, lang) {
   ctx.fillText(
     L(
       lang,
-      '就位后自动展开定律 · 拖近光具座/端子吸附 · ⌘Z 撤销',
-      'Ready setup opens theory · snap to rail/terminals · ⌘Z undo',
+      `选择 ${nSel} · ${snapLabel} · 框选/⇧点选 · ⌘C/V · Tab 切换件 ${curTxt}`,
+      `Select ${nSel} · ${snapLabel} · marquee/⇧click · ⌘C/V · Tab items ${curTxt}`,
     ),
     TOOLBAR_W + 16,
     40,
@@ -1073,11 +1260,15 @@ function hitBox(b, x, y) {
  */
 export function freeLabPointer(ev, state, w, h) {
   const { type, x, y } = ev;
+  const shift = !!ev.shiftKey;
   const layout = toolbarLayout(state, h);
+  if (type === 'move' || type === 'down' || type === 'up') {
+    if (x >= TOOLBAR_W) state.cursor = { x, y };
+  }
 
   if (type === 'down') {
     if (hitBox(state.deleteBtn, x, y)) {
-      state.selectedId = state.deleteBtn.itemId;
+      setSelection(state, [state.deleteBtn.itemId]);
       return { consumed: true, changed: true, action: 'delete' };
     }
     if (hitBox(state.runBtn, x, y)) {
@@ -1113,7 +1304,6 @@ export function freeLabPointer(ev, state, w, h) {
             const now = Date.now();
             const last = state.lastToolbarTap;
             if (last && last.equip === row.equip && now - last.t < 400) {
-              // Double-click tray row → recipe-aware seat (not a single pile).
               state.lastToolbarTap = null;
               const seat = smartSpawnPoint(state, row.equip, w, h);
               placeEquipAt(state, row.equip, seat.x, seat.y, { w, h });
@@ -1121,7 +1311,7 @@ export function freeLabPointer(ev, state, w, h) {
             }
             state.lastToolbarTap = { equip: row.equip, t: now };
             state.drag = { fromToolbar: row.equip, equip: row.equip, px: x, py: y };
-            state.selectedId = null;
+            setSelection(state, []);
             return { consumed: true, changed: true };
           }
         }
@@ -1129,22 +1319,32 @@ export function freeLabPointer(ev, state, w, h) {
       return { consumed: true, changed: false };
     }
 
-    // Drag synthetic aim probe (reflection / refraction).
     const scene = state.scene || inferScene(state.items, 'zh', state.probes);
     if (hitAimProbe(scene, x, y)) {
       if (!state.probes) state.probes = {};
       if (!state.probes.aim) state.probes.aim = { ...(scene.probes?.aim || { x, y }) };
       state.drag = { aim: true, px: x, py: y };
-      state.selectedId = null;
+      setSelection(state, []);
       return { consumed: true, changed: true };
     }
 
-    // Always allow selecting / dragging placed gear (live stays on canvas).
     for (let i = state.items.length - 1; i >= 0; i--) {
       const it = state.items[i];
       if (hitEquipment(it.equip, it.x, it.y, x, y)) {
+        const cur = selectionOf(state);
+        if (shift) {
+          if (cur.includes(it.id)) setSelection(state, cur.filter((id) => id !== it.id));
+          else setSelection(state, [...cur, it.id]);
+        } else if (!cur.includes(it.id)) {
+          setSelection(state, [it.id]);
+        }
+        const ids = selectionOf(state);
         pushHistory(state);
-        state.selectedId = it.id;
+        const origins = {};
+        for (const sid of ids) {
+          const p = state.items.find((e) => e.id === sid);
+          if (p) origins[sid] = { x: p.x, y: p.y };
+        }
         state.drag = {
           itemId: it.id,
           equip: it.equip,
@@ -1155,18 +1355,21 @@ export function freeLabPointer(ev, state, w, h) {
           startX: x,
           startY: y,
           moved: false,
+          groupIds: ids,
+          origins,
         };
+        // Bring primary to front.
         state.items.splice(i, 1);
         state.items.push(it);
         syncFocusFromSelection(state);
         return { consumed: true, changed: true };
       }
     }
-    if (state.selectedId) {
-      state.selectedId = null;
-      return { consumed: true, changed: true };
-    }
-    return { consumed: false, changed: false };
+    // Empty stage → marquee (Shift keeps prior selection as additive base).
+    state.drag = { marquee: true, px: x, py: y };
+    state.marquee = { x0: x, y0: y, x1: x, y1: y, additive: shift, base: shift ? selectionOf(state) : [] };
+    if (!shift) setSelection(state, []);
+    return { consumed: true, changed: true };
   }
 
   if (type === 'move' && state.drag) {
@@ -1175,6 +1378,14 @@ export function freeLabPointer(ev, state, w, h) {
       state.drag.py = y;
       if (!state.probes) state.probes = {};
       state.probes.aim = { x, y, synthetic: true };
+      return { consumed: true, changed: true };
+    }
+    if (state.drag.marquee) {
+      state.marquee = {
+        ...(state.marquee || { x0: state.drag.px, y0: state.drag.py, additive: false, base: [] }),
+        x1: x,
+        y1: y,
+      };
       return { consumed: true, changed: true };
     }
     if (state.drag.fromToolbar) {
@@ -1200,11 +1411,18 @@ export function freeLabPointer(ev, state, w, h) {
         && Math.hypot(x - state.drag.startX, y - state.drag.startY) > 5) {
         state.drag.moved = true;
       }
-      const it = state.items.find((e) => e.id === state.drag.itemId);
-      if (it && state.drag.moved) {
-        it.x = x;
-        it.y = y;
-        snapItem(state, it, { w, h });
+      if (state.drag.moved && state.drag.origins) {
+        const dx = x - state.drag.startX;
+        const dy = y - state.drag.startY;
+        for (const sid of state.drag.groupIds || [state.drag.itemId]) {
+          const it = state.items.find((e) => e.id === sid);
+          const o = state.drag.origins[sid];
+          if (!it || !o) continue;
+          it.x = o.x + dx;
+          it.y = o.y + dy;
+          if (state.snapOn !== false) snapItem(state, it, { w, h });
+          else clampItem(it, w, h);
+        }
       }
     }
     return { consumed: true, changed: true };
@@ -1218,6 +1436,23 @@ export function freeLabPointer(ev, state, w, h) {
     if (drag.aim) {
       if (!state.probes) state.probes = {};
       state.probes.aim = { x, y, synthetic: true };
+      return { consumed: true, changed: true };
+    }
+    if (drag.marquee) {
+      const m = state.marquee;
+      state.marquee = null;
+      if (m) {
+        const x0 = Math.min(m.x0, m.x1);
+        const x1 = Math.max(m.x0, m.x1);
+        const y0 = Math.min(m.y0, m.y1);
+        const y1 = Math.max(m.y0, m.y1);
+        const hit = state.items
+          .filter((it) => it.x >= x0 && it.x <= x1 && it.y >= y0 && it.y <= y1)
+          .map((it) => it.id);
+        if (m.additive) setSelection(state, [...(m.base || []), ...hit]);
+        else setSelection(state, hit);
+        syncFocusFromSelection(state);
+      }
       return { consumed: true, changed: true };
     }
     if (drag.fromToolbar) {
@@ -1234,21 +1469,21 @@ export function freeLabPointer(ev, state, w, h) {
         clampItem(placed, w, h);
         state.guides = null;
         state.joins = null;
-        state.selectedId = id;
+        setSelection(state, [id]);
         state.probes = null;
         state.liveUserOff = false;
       }
       return { consumed: true, changed: true };
     }
     if (drag.itemId) {
-      const it = state.items.find((e) => e.id === drag.itemId);
-      if (it) {
-        if (x < TOOLBAR_W) {
-          state.items = state.items.filter((e) => e.id !== drag.itemId);
-          if (state.selectedId === drag.itemId) state.selectedId = null;
-          state.probes = null;
-        } else if (!drag.moved) {
-          // Click (no drag): interactive props.
+      const ids = drag.groupIds || [drag.itemId];
+      if (x < TOOLBAR_W) {
+        state.items = state.items.filter((e) => !ids.includes(e.id));
+        setSelection(state, []);
+        state.probes = null;
+      } else if (!drag.moved) {
+        const it = state.items.find((e) => e.id === drag.itemId);
+        if (it) {
           if (it.equip === 'switch') {
             if (!it.props) it.props = {};
             it.props.closed = !(it.props.closed !== false);
@@ -1256,15 +1491,17 @@ export function freeLabPointer(ev, state, w, h) {
             if (!it.props) it.props = {};
             it.props.t = Math.round(((it.props.t || 0) + 1) * 100) / 100;
           }
-          syncFocusFromSelection(state);
-        } else {
-          it.x = x;
-          it.y = y;
-          snapItem(state, it, { w, h });
-          clampItem(it, w, h);
-          state.guides = null;
-          syncFocusFromSelection(state);
         }
+        syncFocusFromSelection(state);
+      } else {
+        for (const sid of ids) {
+          const it = state.items.find((e) => e.id === sid);
+          if (!it) continue;
+          if (state.snapOn !== false) snapItem(state, it, { w, h });
+          clampItem(it, w, h);
+        }
+        state.guides = null;
+        syncFocusFromSelection(state);
       }
       return { consumed: true, changed: true };
     }
@@ -1291,7 +1528,7 @@ export function clearFreeLab(state) {
   state.match = null;
   state.scene = null;
   state.scroll = 0;
-  state.selectedId = null;
+  setSelection(state, []);
   state.live = false;
   state.runBtn = null;
   state.deleteBtn = null;
@@ -1299,6 +1536,7 @@ export function clearFreeLab(state) {
   state.guides = null;
   state.joins = null;
   state.seatHints = null;
+  state.marquee = null;
   state.focusIdx = 0;
   state.groupBtns = null;
   state.autoLiveFp = null;
@@ -1317,17 +1555,19 @@ export function startCanvasLive(state) {
 }
 
 export function deleteSelected(state) {
-  if (!state.selectedId) return false;
+  const ids = selectionOf(state);
+  if (!ids.length) return false;
   pushHistory(state);
-  state.items = state.items.filter((e) => e.id !== state.selectedId);
-  state.selectedId = null;
+  const drop = new Set(ids);
+  state.items = state.items.filter((e) => !drop.has(e.id));
+  setSelection(state, []);
   state.deleteBtn = null;
   state.probes = null;
   return true;
 }
 
 /**
- * Keyboard: arrows nudge, ⌘/Ctrl+Z undo, ⌘/Ctrl+D duplicate.
+ * Keyboard: arrows nudge, ⌘/Ctrl+Z undo, ⌘C/V clipboard, ⌘A select-all, Tab items.
  * @returns {{ consumed: boolean, changed: boolean }}
  */
 export function freeLabKey(ev, state) {
@@ -1348,15 +1588,36 @@ export function freeLabKey(ev, state) {
     if (duplicateSelected(state)) return { consumed: true, changed: true };
     return { consumed: true, changed: false };
   }
-  if (ev.key === 'Tab') {
-    const ok = cycleFocus(state, ev.shiftKey ? -1 : 1);
-    return { consumed: ok, changed: ok };
+  if (mod && (ev.key === 'a' || ev.key === 'A')) {
+    const ok = selectAllFreeLab(state);
+    return { consumed: true, changed: ok };
   }
-  const step = ev.shiftKey ? 10 : 2;
+  if (mod && (ev.key === 'c' || ev.key === 'C')) {
+    const ok = copySelection(state);
+    return { consumed: true, changed: ok };
+  }
+  if (mod && (ev.key === 'v' || ev.key === 'V')) {
+    const ok = pasteClipboard(state);
+    return { consumed: true, changed: ok };
+  }
+  if (mod && (ev.key === 'g' || ev.key === 'G')) {
+    state.snapOn = state.snapOn === false;
+    return { consumed: true, changed: true };
+  }
+  if (ev.key === 'Tab') {
+    // Tab cycles bench items; Ctrl+Tab keeps mixed-scene focus chips.
+    if (mod) {
+      const ok = cycleFocus(state, ev.shiftKey ? -1 : 1);
+      return { consumed: ok, changed: ok };
+    }
+    const ok = cycleItemSelection(state, ev.shiftKey ? -1 : 1);
+    return { consumed: true, changed: ok };
+  }
+  const step = ev.altKey ? 1 : (ev.shiftKey ? 10 : 2);
   if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight' || ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {
     const dx = ev.key === 'ArrowLeft' ? -step : ev.key === 'ArrowRight' ? step : 0;
     const dy = ev.key === 'ArrowUp' ? -step : ev.key === 'ArrowDown' ? step : 0;
-    const ok = nudgeSelected(state, dx, dy);
+    const ok = nudgeSelected(state, dx, dy, { skipSnap: !!ev.altKey });
     return { consumed: ok, changed: ok };
   }
   return { consumed: false, changed: false };

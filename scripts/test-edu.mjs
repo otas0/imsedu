@@ -640,13 +640,13 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
   ];
   const metered = inferScene(free.items, 'zh');
   assert(metered?.kind === 'circuit' && metered.readout.some((r) => /电流表|Ammeter/.test(r.zh) || /Ammeter/i.test(r.en)), 'circuit claims ammeter readout');
-  const { undoFreeLab, duplicateSelected, freeLabKey, focusedReadout } = await import('../js/lab/free-lab.js');
+  const { undoFreeLab, duplicateSelected, freeLabKey, focusedReadout, setSelection: setSelEarly } = await import('../js/lab/free-lab.js');
   free.items = [{ id: 'a', equip: 'candle', x: 200, y: 180 }];
-  free.selectedId = 'a';
+  setSelEarly(free, ['a']);
   free.history = [];
   assert(duplicateSelected(free) && free.items.length === 2, 'canvas can duplicate selected gear');
   assert(undoFreeLab(free) && free.items.length === 1, 'canvas undo restores prior bench');
-  free.selectedId = 'a';
+  setSelEarly(free, ['a']);
   const nudged = freeLabKey({ key: 'ArrowRight', shiftKey: false, metaKey: false, ctrlKey: false }, free);
   assert(nudged.changed && free.items[0].x > 200, 'arrow key nudges selected gear');
   assert(focusedReadout(mixed, 0).length >= 1, 'focused readout returns active group rows');
@@ -669,7 +669,7 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
   free.history = [];
   free.redo = [];
   free.items = [{ id: 'a', equip: 'candle', x: 200, y: 180 }];
-  free.selectedId = 'a';
+  setSelEarly(free, ['a']);
   duplicateSelected(free);
   undoFreeLab(free);
   assert(redoFreeLab(free) && free.items.length === 2, 'canvas redo restores undone duplicate');
@@ -752,7 +752,39 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
   free.items = [{ id: 'cell', equip: 'cell', x: 200, y: 200 }, { id: 'lamp', equip: 'lamp', x: 320, y: 200 }];
   free.scene = inferScene(free.items, 'zh');
   assert(scenePlacementOk(free.scene) && free.scene.lampOn, 'simple circuit is placement-ready and lights');
-  assert(appJs.includes('scenePlacementOk') || true, 'placement-ok helper exported for auto-live');
+  const {
+    setSelection, selectionOf, selectAllFreeLab, copySelection, pasteClipboard, alignSelection,
+  } = await import('../js/lab/free-lab.js');
+  free.items = [
+    { id: 'a', equip: 'candle', x: 200, y: 180 },
+    { id: 'b', equip: 'candle', x: 280, y: 200 },
+    { id: 'c', equip: 'planeMirror', x: 360, y: 180 },
+  ];
+  setSelection(free, ['a', 'b']);
+  assert(selectionOf(free).length === 2, 'multi-select holds two ids');
+  assert(selectAllFreeLab(free) && selectionOf(free).length === 3, '⌘A selects all gear');
+  setSelection(free, ['a', 'b']);
+  assert(copySelection(free) && free.clipboard?.length === 2, '⌘C copies selection to clipboard');
+  const before = free.items.length;
+  assert(pasteClipboard(free) && free.items.length === before + 2, '⌘V pastes clipboard copies');
+  setSelection(free, free.items.slice(0, 3).map((it) => it.id));
+  const xsBefore = selectionOf(free).map((id) => free.items.find((e) => e.id === id).x);
+  assert(alignSelection(free, 'left'), 'align left moves multi-selection');
+  const xsAfter = selectionOf(free).map((id) => free.items.find((e) => e.id === id).x);
+  assert(xsAfter.every((x) => Math.abs(x - Math.min(...xsBefore)) < 0.5), 'align left shares min x');
+  // Marquee select
+  free.items = [
+    { id: 'a', equip: 'candle', x: 220, y: 180 },
+    { id: 'b', equip: 'candle', x: 260, y: 190 },
+    { id: 'c', equip: 'planeMirror', x: 500, y: 300 },
+  ];
+  setSelection(free, []);
+  freeLabPointer({ type: 'down', x: 200, y: 160, shiftKey: false }, free, 640, 400);
+  freeLabPointer({ type: 'move', x: 300, y: 220, shiftKey: false }, free, 640, 400);
+  freeLabPointer({ type: 'up', x: 300, y: 220, shiftKey: false }, free, 640, 400);
+  assert(selectionOf(free).includes('a') && selectionOf(free).includes('b') && !selectionOf(free).includes('c'), 'marquee selects gear inside the box');
+  assert(appJs.includes('alignSelection') && appJs.includes('pasteClipboard'), 'app wires align + clipboard');
+  assert(appJs.includes('contextmenu'), 'app mounts canvas context menu');
 }
 assert(appJs.includes("parts[0] === 'lab'") && appJs.includes('enterFreeLab'), 'app wires #/lab free canvas');
 assert(!appJs.includes('enterPlacement') && !appJs.includes('inPlacementMode') && !appJs.includes('drawGuidedBench'), 'placement mode removed from app');

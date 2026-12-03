@@ -39,8 +39,15 @@ import {
   detectAssembly,
   inferScene,
   focusedReadout,
+  selectionOf,
+  setSelection,
+  selectAllFreeLab,
+  copySelection,
+  pasteClipboard,
+  alignSelection,
+  moveSelectedTo,
 } from './lab/free-lab.js?v=__BUILD__';
-import { EQUIPMENT } from './lab/equipment.js?v=__BUILD__';
+import { EQUIPMENT, hitEquipment } from './lab/equipment.js?v=__BUILD__';
 
 const DEV_TOAST = new URLSearchParams(location.search).has('dev');
 const narrowMq = window.matchMedia('(max-width: 768px)');
@@ -473,18 +480,23 @@ function paintFreeLabReadouts() {
     host.appendChild(matchRow);
   }
 
-  if (freeLabState.selectedId) {
-    const sel = freeLabState.items.find((it) => it.id === freeLabState.selectedId);
-    if (sel) {
-      const selRow = document.createElement('div');
-      const sk = document.createElement('span');
-      sk.textContent = t(lang, 'canvasSelected');
-      const sv = document.createElement('strong');
-      const def = EQUIPMENT[sel.equip];
-      sv.textContent = def ? def.label(lang) : sel.equip;
-      selRow.append(sk, sv);
-      host.appendChild(selRow);
+  const selIds = selectionOf(freeLabState);
+  if (selIds.length) {
+    const selRow = document.createElement('div');
+    const sk = document.createElement('span');
+    sk.textContent = t(lang, 'canvasSelected');
+    const sv = document.createElement('strong');
+    if (selIds.length === 1) {
+      const sel = freeLabState.items.find((it) => it.id === selIds[0]);
+      const def = sel && EQUIPMENT[sel.equip];
+      sv.textContent = sel
+        ? `${def ? def.label(lang) : sel.equip} (${Math.round(sel.x)}, ${Math.round(sel.y)})`
+        : '—';
+    } else {
+      sv.textContent = String(selIds.length);
     }
+    selRow.append(sk, sv);
+    host.appendChild(selRow);
   }
 }
 
@@ -785,7 +797,42 @@ function renderTeach() {
     body.append(paragraph(
       freeLabState.scene ? t(lang, 'canvasLiveBody') : t(lang, 'freeLabBody'),
     ));
-    if (freeLabState.selectedId) {
+    const selIds = selectionOf(freeLabState);
+    if (selIds.length === 1) {
+      const sel = freeLabState.items.find((it) => it.id === selIds[0]);
+      if (sel) {
+        const insp = document.createElement('div');
+        insp.className = 'schema';
+        const def = EQUIPMENT[sel.equip];
+        const title = document.createElement('p');
+        title.className = 'crumb';
+        title.textContent = def ? def.label(lang) : sel.equip;
+        insp.appendChild(title);
+        for (const axis of ['x', 'y']) {
+          const lab = document.createElement('label');
+          lab.textContent = axis.toUpperCase();
+          const input = document.createElement('input');
+          input.type = 'number';
+          input.step = '1';
+          input.value = String(Math.round(sel[axis]));
+          input.addEventListener('change', () => {
+            const n = Number(input.value);
+            if (!Number.isFinite(n)) return;
+            const nx = axis === 'x' ? n : sel.x;
+            const ny = axis === 'y' ? n : sel.y;
+            if (moveSelectedTo(freeLabState, sel.id, nx, ny)) {
+              persistFreeLab(freeLabState);
+              draw();
+              renderTeach();
+            }
+          });
+          lab.appendChild(input);
+          insp.appendChild(lab);
+        }
+        body.appendChild(insp);
+      }
+    }
+    if (selIds.length) {
       const del = document.createElement('button');
       del.type = 'button';
       del.className = 'primary';
@@ -810,6 +857,35 @@ function renderTeach() {
         }
       });
       body.appendChild(dup);
+    }
+    if (selIds.length >= 2) {
+      const alignRow = document.createElement('div');
+      alignRow.className = 'tracks';
+      const modes = [
+        ['left', 'canvasAlignLeft'],
+        ['center', 'canvasAlignCenter'],
+        ['right', 'canvasAlignRight'],
+        ['top', 'canvasAlignTop'],
+        ['middle', 'canvasAlignMiddle'],
+        ['bottom', 'canvasAlignBottom'],
+        ['hdist', 'canvasDistH'],
+        ['vdist', 'canvasDistV'],
+      ];
+      for (const [mode, key] of modes) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ghost';
+        btn.textContent = t(lang, key);
+        btn.addEventListener('click', () => {
+          if (alignSelection(freeLabState, mode)) {
+            persistFreeLab(freeLabState);
+            draw();
+            renderTeach();
+          }
+        });
+        alignRow.appendChild(btn);
+      }
+      body.appendChild(alignRow);
     }
     if (freeLabState.scene || freeLabState.match) {
       const run = document.createElement('button');
@@ -1303,7 +1379,15 @@ function debugBlock(s) {
 
 function pointerEvent(ev) {
   const rect = canvas.getBoundingClientRect();
-  return { type: ev.type === 'pointerdown' ? 'down' : ev.type === 'pointerup' ? 'up' : 'move', x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+  return {
+    type: ev.type === 'pointerdown' ? 'down' : ev.type === 'pointerup' ? 'up' : 'move',
+    x: ev.clientX - rect.left,
+    y: ev.clientY - rect.top,
+    shiftKey: !!ev.shiftKey,
+    altKey: !!ev.altKey,
+    metaKey: !!ev.metaKey,
+    ctrlKey: !!ev.ctrlKey,
+  };
 }
 
 canvas.addEventListener('wheel', (ev) => {
@@ -1315,6 +1399,65 @@ canvas.addEventListener('wheel', (ev) => {
   const { h } = cssSize();
   if (freeLabScroll(freeLabState, ev.deltaY, h)) draw();
 }, { passive: false });
+
+canvas.addEventListener('contextmenu', (ev) => {
+  if (!freeLabMode) return;
+  ev.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const x = ev.clientX - rect.left;
+  const y = ev.clientY - rect.top;
+  if (x < 160) return;
+  // Hit-test topmost gear; select if needed, then offer delete / duplicate / copy.
+  let hit = null;
+  for (let i = freeLabState.items.length - 1; i >= 0; i -= 1) {
+    const it = freeLabState.items[i];
+    if (hitEquipment(it.equip, it.x, it.y, x, y)) {
+      hit = it;
+      break;
+    }
+  }
+  if (hit && !selectionOf(freeLabState).includes(hit.id)) setSelection(freeLabState, [hit.id]);
+  const menu = document.createElement('div');
+  menu.className = 'canvas-menu';
+  menu.style.cssText = `position:fixed;left:${ev.clientX}px;top:${ev.clientY}px;z-index:40;background:#fffdf8;border:1px solid #1c1c1c;padding:4px;display:flex;flex-direction:column;gap:2px;min-width:140px;box-shadow:0 4px 16px rgba(0,0,0,0.12)`;
+  const add = (label, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.style.cssText = 'text-align:left;border:0;background:transparent;padding:6px 10px;cursor:pointer;font:inherit';
+    b.addEventListener('click', () => {
+      menu.remove();
+      fn();
+    });
+    menu.appendChild(b);
+  };
+  if (selectionOf(freeLabState).length) {
+    add(t(lang, 'canvasDuplicate'), () => {
+      if (duplicateSelected(freeLabState)) { persistFreeLab(freeLabState); draw(); renderTeach(); }
+    });
+    add(t(lang, 'canvasCopy'), () => { copySelection(freeLabState); });
+    add(t(lang, 'canvasDelete'), () => {
+      if (deleteSelected(freeLabState)) { persistFreeLab(freeLabState); draw(); renderTeach(); }
+    });
+  }
+  add(t(lang, 'canvasSelectAll'), () => {
+    if (selectAllFreeLab(freeLabState)) { draw(); renderTeach(); }
+  });
+  if (freeLabState.clipboard?.length) {
+    add(t(lang, 'canvasPaste'), () => {
+      if (pasteClipboard(freeLabState)) { persistFreeLab(freeLabState); draw(); renderTeach(); }
+    });
+  }
+  const snapLabel = freeLabState.snapOn === false ? t(lang, 'canvasSnapOn') : t(lang, 'canvasSnapOff');
+  add(snapLabel, () => {
+    freeLabState.snapOn = freeLabState.snapOn === false;
+    draw();
+    renderTeach();
+  });
+  const closer = () => { menu.remove(); window.removeEventListener('pointerdown', closer, true); };
+  window.addEventListener('pointerdown', closer, true);
+  document.body.appendChild(menu);
+});
 
 function handleCanvasPointerResult(r) {
   if (!r) return;

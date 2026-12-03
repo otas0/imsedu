@@ -34,7 +34,13 @@ import {
   freeLabPointer,
   freeLabScroll,
   clearFreeLab,
+  stopCanvasLive,
+  deleteSelected,
+  paramsFromCanvas,
+  canvasStageRect,
+  detectAssembly,
 } from './lab/free-lab.js?v=__BUILD__';
+import { EQUIPMENT } from './lab/equipment.js?v=__BUILD__';
 
 const DEV_TOAST = new URLSearchParams(location.search).has('dev');
 const narrowMq = window.matchMedia('(max-width: 768px)');
@@ -287,12 +293,14 @@ function enterFreeLab() {
   playing = false;
   ui.drag = null;
   if (guidedState) guidedState.drag = null;
+  stopCanvasLive(freeLabState);
   writeHash();
   render();
 }
 
 function exitFreeLab() {
   freeLabMode = false;
+  stopCanvasLive(freeLabState);
   loadLesson(lessonId, track === 'experiment' ? 'experiment' : phase);
 }
 
@@ -447,8 +455,18 @@ function draw() {
     return;
   }
   if (freeLabMode) {
-    drawFreeLab(ctx, w, h, freeLabState, lang);
-    paintFreeLabReadouts();
+    const live = freeLabState.live;
+    let liveDraw = null;
+    if (live?.sim) {
+      const d = typeof live.sim.computeForUi === 'function'
+        ? live.sim.computeForUi(live.params, live.clock, live.ui)
+        : live.sim.compute(live.params, live.clock);
+      liveDraw = { sim: live.sim, params: live.params, d, ui: live.ui };
+      paintCanvasLiveReadouts(live.sim, d, live.params, live.ui);
+    } else {
+      paintFreeLabReadouts();
+    }
+    drawFreeLab(ctx, w, h, freeLabState, lang, liveDraw);
     return;
   }
   if (inPlacementMode()) {
@@ -512,6 +530,7 @@ function paintFreeLabReadouts() {
   v.textContent = String(freeLabState.items.length);
   rowEl.append(k, v);
   host.appendChild(rowEl);
+  freeLabState.match = detectAssembly(freeLabState.items);
   if (freeLabState.match) {
     const matchRow = document.createElement('div');
     const mk = document.createElement('span');
@@ -521,6 +540,89 @@ function paintFreeLabReadouts() {
     matchRow.append(mk, mv);
     host.appendChild(matchRow);
   }
+  if (freeLabState.selectedId) {
+    const sel = freeLabState.items.find((it) => it.id === freeLabState.selectedId);
+    if (sel) {
+      const selRow = document.createElement('div');
+      const sk = document.createElement('span');
+      sk.textContent = t(lang, 'canvasSelected');
+      const sv = document.createElement('strong');
+      const def = EQUIPMENT[sel.equip];
+      sv.textContent = def ? def.label(lang) : sel.equip;
+      selRow.append(sk, sv);
+      host.appendChild(selRow);
+    }
+  }
+}
+
+function paintCanvasLiveReadouts(s, d, p, liveUi) {
+  const host = document.getElementById('readouts');
+  host.replaceChildren();
+  if (!s || !d) return;
+  const title = document.createElement('p');
+  title.className = 'readout-kicker';
+  title.textContent = t(lang, 'canvasLive');
+  host.appendChild(title);
+  for (const item of s.readouts(d, p, liveUi)) {
+    const rowEl = document.createElement('div');
+    applyReadoutRowEl(rowEl, item);
+    const k = document.createElement('span');
+    k.textContent = tx(lang, item);
+    const v = document.createElement('strong');
+    v.textContent = typeof item.value === 'string' ? item.value : tx(lang, item.value);
+    rowEl.append(k, v);
+    host.appendChild(rowEl);
+  }
+}
+
+async function startCanvasExperiment() {
+  freeLabState.match = detectAssembly(freeLabState.items);
+  const match = freeLabState.match;
+  if (!match?.simId) return;
+  const s = await getSim(match.simId) || await getSim(match.simId, { reload: true });
+  if (!s) {
+    showToast(t(lang, 'simLoadFail'), { reload: true });
+    return;
+  }
+  const { w, h } = cssSize();
+  const stage = canvasStageRect(w, h);
+  const mapped = paramsFromCanvas(match.simId, freeLabState.items, stage);
+  const nextParams = { ...s.params, ...(mapped || {}) };
+  freeLabState.live = {
+    simId: match.simId,
+    sim: s,
+    params: nextParams,
+    ui: { drag: null, wrong: false, lang },
+    clock: 0,
+    playing: false,
+  };
+  freeLabState.selectedId = null;
+  freeLabState.drag = null;
+  renderTeach();
+  draw();
+}
+
+function stopCanvasExperiment() {
+  stopCanvasLive(freeLabState);
+  renderTeach();
+  draw();
+}
+
+function applyCanvasLivePatch(patch) {
+  const live = freeLabState.live;
+  if (!live || !patch) return;
+  if (Object.prototype.hasOwnProperty.call(patch, '__clock')) {
+    live.playing = false;
+    const tmax = typeof live.sim.tMax === 'function' ? live.sim.tMax(live.params) : 4;
+    live.clock = Math.min(tmax, Math.max(0, Number(patch.__clock) || 0));
+  }
+  const rest = { ...patch };
+  delete rest.__clock;
+  if (Object.keys(rest).length) {
+    live.params = { ...live.params, ...rest };
+    renderTeach();
+  }
+  draw();
 }
 
 function paintReadouts(d) {
@@ -822,22 +924,59 @@ function renderTeach() {
     host.appendChild(head);
     const body = document.createElement('div');
     body.className = 'phase-body';
-    body.append(paragraph(t(lang, 'freeLabBody')));
-    const clearBtn = document.createElement('button');
-    clearBtn.type = 'button';
-    clearBtn.className = 'ghost';
-    clearBtn.textContent = t(lang, 'freeLabClear');
-    clearBtn.addEventListener('click', () => {
-      clearFreeLab(freeLabState);
-      draw();
-      renderTeach();
-    });
+    body.append(paragraph(
+      freeLabState.live ? t(lang, 'canvasLiveBody') : t(lang, 'freeLabBody'),
+    ));
+    freeLabState.match = detectAssembly(freeLabState.items);
+    if (freeLabState.live) {
+      const live = freeLabState.live;
+      if (live.sim) body.append(canvasBench(live.sim, live));
+      if (live.sim?.timed) {
+        const play = document.createElement('button');
+        play.type = 'button';
+        play.className = 'ghost';
+        play.textContent = live.playing ? t(lang, 'pause') : t(lang, 'play');
+        play.addEventListener('click', () => {
+          live.playing = !live.playing;
+          if (live.clock >= (typeof live.sim.tMax === 'function' ? live.sim.tMax(live.params) : 4)) {
+            live.clock = 0;
+          }
+          renderTeach();
+        });
+        body.appendChild(play);
+      }
+      const stop = document.createElement('button');
+      stop.type = 'button';
+      stop.className = 'primary';
+      stop.textContent = t(lang, 'canvasStop');
+      stop.addEventListener('click', () => stopCanvasExperiment());
+      body.appendChild(stop);
+    } else {
+      if (freeLabState.match) {
+        const run = document.createElement('button');
+        run.type = 'button';
+        run.className = 'primary';
+        run.textContent = t(lang, 'canvasRun');
+        run.addEventListener('click', () => { startCanvasExperiment(); });
+        body.appendChild(run);
+      }
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'ghost';
+      clearBtn.textContent = t(lang, 'freeLabClear');
+      clearBtn.addEventListener('click', () => {
+        clearFreeLab(freeLabState);
+        draw();
+        renderTeach();
+      });
+      body.appendChild(clearBtn);
+    }
     const exit = document.createElement('button');
     exit.type = 'button';
-    exit.className = 'primary';
+    exit.className = 'ghost';
     exit.textContent = t(lang, 'freeLabExit');
     exit.addEventListener('click', () => exitFreeLab());
-    body.append(clearBtn, exit);
+    body.appendChild(exit);
     host.append(body, sourcesBlock());
     return;
   }
@@ -1140,6 +1279,65 @@ function primary(label, fn) {
   return btn;
 }
 
+function canvasBench(s, live) {
+  const wrap = document.createElement('div');
+  wrap.className = 'bench';
+  const h = document.createElement('h3');
+  h.textContent = t(lang, 'params');
+  wrap.appendChild(h);
+  const setLive = (key, raw) => {
+    const { params: next } = applySchemaParam(s, live.params, key, raw);
+    live.params = next;
+    draw();
+  };
+  for (const field of schemaOf(s)) {
+    const rowEl = document.createElement('label');
+    rowEl.className = 'field';
+    const name = document.createElement('span');
+    name.textContent = `${tx(lang, field.label)}${field.unit ? ` (${field.unit})` : ''}`;
+    rowEl.appendChild(name);
+    if (field.type === 'select') {
+      const sel = document.createElement('select');
+      for (const op of field.options) {
+        const o = document.createElement('option');
+        o.value = op.value;
+        o.textContent = tx(lang, op);
+        if (live.params[field.key] === op.value) o.selected = true;
+        sel.appendChild(o);
+      }
+      sel.addEventListener('change', () => setLive(field.key, sel.value));
+      rowEl.appendChild(sel);
+    } else if (field.type === 'toggle') {
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = !!live.params[field.key];
+      input.addEventListener('change', () => setLive(field.key, input.checked));
+      rowEl.appendChild(input);
+    } else {
+      const line = document.createElement('span');
+      line.className = 'slider';
+      const range = document.createElement('input');
+      range.type = 'range';
+      range.min = String(field.min);
+      range.max = String(field.max);
+      range.step = String(field.step);
+      range.value = String(live.params[field.key]);
+      const num = document.createElement('input');
+      num.type = 'number';
+      num.min = String(field.min);
+      num.max = String(field.max);
+      num.step = String(field.step);
+      num.value = String(live.params[field.key]);
+      range.addEventListener('input', () => { num.value = range.value; setLive(field.key, range.value); });
+      num.addEventListener('change', () => { range.value = num.value; setLive(field.key, num.value); });
+      line.append(range, num);
+      rowEl.appendChild(line);
+    }
+    wrap.appendChild(rowEl);
+  }
+  return wrap;
+}
+
 function bench(s) {
   const wrap = document.createElement('div');
   wrap.className = 'bench';
@@ -1326,15 +1524,40 @@ canvas.addEventListener('wheel', (ev) => {
   if (freeLabScroll(freeLabState, ev.deltaY, h)) draw();
 }, { passive: false });
 
+function handleCanvasPointerResult(r) {
+  if (!r) return;
+  if (r.action === 'run') {
+    startCanvasExperiment();
+    return;
+  }
+  if (r.action === 'stop') {
+    stopCanvasExperiment();
+    return;
+  }
+  if (r.liveEv && freeLabState.live?.sim?.pointer) {
+    const live = freeLabState.live;
+    const d = typeof live.sim.computeForUi === 'function'
+      ? live.sim.computeForUi(live.params, live.clock, live.ui)
+      : live.sim.compute(live.params, live.clock);
+    const patch = live.sim.pointer(r.liveEv, live.params, d, live.ui);
+    if (patch) applyCanvasLivePatch(patch);
+    else if (r.liveEv.type === 'up') {
+      live.ui.drag = null;
+      draw();
+    } else draw();
+    return;
+  }
+  if (r.changed) {
+    draw();
+    renderTeach();
+  }
+}
+
 canvas.addEventListener('pointerdown', (ev) => {
   if (freeLabMode) {
     canvas.setPointerCapture(ev.pointerId);
     const { w, h } = cssSize();
-    const r = freeLabPointer(pointerEvent(ev), freeLabState, w, h);
-    if (r.changed) {
-      draw();
-      renderTeach();
-    }
+    handleCanvasPointerResult(freeLabPointer(pointerEvent(ev), freeLabState, w, h));
     return;
   }
   if (inPlacementMode()) {
@@ -1356,10 +1579,9 @@ canvas.addEventListener('pointerdown', (ev) => {
 });
 canvas.addEventListener('pointermove', (ev) => {
   if (freeLabMode) {
-    if (!freeLabState.drag) return;
+    if (!freeLabState.drag && !freeLabState.live?.ui?.drag) return;
     const { w, h } = cssSize();
-    const r = freeLabPointer(pointerEvent(ev), freeLabState, w, h);
-    if (r.changed) draw();
+    handleCanvasPointerResult(freeLabPointer(pointerEvent(ev), freeLabState, w, h));
     return;
   }
   if (inPlacementMode()) {
@@ -1377,11 +1599,7 @@ canvas.addEventListener('pointermove', (ev) => {
 canvas.addEventListener('pointerup', (ev) => {
   if (freeLabMode) {
     const { w, h } = cssSize();
-    const r = freeLabPointer(pointerEvent(ev), freeLabState, w, h);
-    if (r.changed || r.consumed) {
-      draw();
-      renderTeach();
-    }
+    handleCanvasPointerResult(freeLabPointer(pointerEvent(ev), freeLabState, w, h));
     return;
   }
   if (inPlacementMode()) {
@@ -1423,8 +1641,17 @@ window.addEventListener('hashchange', () => {
   loadLesson(lessonId, track === 'experiment' ? 'experiment' : phase);
 });
 window.addEventListener('keydown', (ev) => {
+  if (freeLabMode && (ev.key === 'Backspace' || ev.key === 'Delete')) {
+    if (deleteSelected(freeLabState)) {
+      ev.preventDefault();
+      draw();
+      renderTeach();
+    }
+    return;
+  }
   if (ev.key === 'Escape' && freeLabMode) {
-    exitFreeLab();
+    if (freeLabState.live) stopCanvasExperiment();
+    else exitFreeLab();
     return;
   }
   if (ev.key === 'Escape' && placementMode) {
@@ -1438,8 +1665,15 @@ window.addEventListener('keydown', (ev) => {
 });
 
 function tick(now) {
-  if (playing) {
-    const dt = Math.min(0.05, (now - lastFrame) / 1000 || 0);
+  const dt = Math.min(0.05, (now - lastFrame) / 1000 || 0);
+  if (freeLabMode && freeLabState.live?.playing && freeLabState.live.sim) {
+    const live = freeLabState.live;
+    const tmax = typeof live.sim.tMax === 'function' ? live.sim.tMax(live.params) : 4;
+    live.clock = Math.min(tmax, live.clock + dt);
+    if (live.clock >= tmax) live.playing = false;
+    draw();
+    if (!live.playing) renderTeach();
+  } else if (playing) {
     clock = Math.min(tMax(), clock + dt);
     if (clock >= tMax()) playing = false;
     draw();

@@ -21,6 +21,18 @@ import {
   applySchemaParam,
   clearStickyReadoutHiOnSchema,
 } from './ui-chrome.js?v=__BUILD__';
+import {
+  createGuidedState,
+  drawGuidedBench,
+  guidedPointer,
+  resetGuidedState,
+} from './lab/guided-bench.js?v=__BUILD__';
+import {
+  createFreeLabState,
+  drawFreeLab,
+  freeLabPointer,
+  clearFreeLab,
+} from './lab/free-lab.js?v=__BUILD__';
 
 const DEV_TOAST = new URLSearchParams(location.search).has('dev');
 const narrowMq = window.matchMedia('(max-width: 768px)');
@@ -129,6 +141,11 @@ let phase = DEFAULT_ROUTE.phase;
 let track = DEFAULT_ROUTE.track;
 /** Experiment teach panel spreads over the viewport while true. */
 let experimentExpand = false;
+/** Global free-lab canvas (`#/lab`); junior gear only. */
+let freeLabMode = false;
+let freeLabState = createFreeLabState();
+/** Guided Experiment slot-drag state (null when sim has no layout). */
+let guidedState = null;
 let params = {};
 let ui = { drag: null, wrong: false };
 let clock = 0;
@@ -141,6 +158,20 @@ let currentSim = null;
 let loadToken = 0;
 /** null = idle/ready; string sim id = getSim in flight (do not paint false “failed”). */
 let loadingSim = null;
+
+function needsGuidedSetup() {
+  return !freeLabMode && track === 'experiment' && guidedState && !guidedState.complete;
+}
+
+function ensureGuidedForSim(simId) {
+  if (!simId) {
+    guidedState = null;
+    return;
+  }
+  if (!guidedState || guidedState.simId !== simId) {
+    guidedState = createGuidedState(simId);
+  }
+}
 
 function passedMap() {
   try { return JSON.parse(localStorage.getItem(CHECK_KEY) || '{}'); } catch { return {}; }
@@ -179,6 +210,11 @@ function parseHash() {
     if (raw) history.replaceState(null, '', `#/${raw}`);
   }
   const parts = raw.split('/').filter(Boolean);
+  if (parts[0] === 'lab') {
+    freeLabMode = true;
+    return;
+  }
+  freeLabMode = false;
   if (parts[0] && BOOKS.some((b) => b.id === parts[0])) bookId = parts[0];
   if (parts[1] && findLesson(bookId, parts[1])) lessonId = parts[1];
   if (parts[2] === 'experiment') {
@@ -190,6 +226,18 @@ function parseHash() {
 }
 
 function writeHash() {
+  if (freeLabMode) {
+    const next = '#/lab';
+    if (location.hash !== next) history.replaceState(null, '', next);
+    localStorage.setItem(ROUTE_KEY, next);
+    document.documentElement.dataset.phase = 'lab';
+    document.documentElement.dataset.track = 'lab';
+    document.documentElement.dataset.freeLab = '1';
+    experimentExpand = false;
+    syncExperimentExpand();
+    return;
+  }
+  delete document.documentElement.dataset.freeLab;
   const leaf = track === 'experiment' ? 'experiment' : phase;
   const next = `#/${bookId}/${lessonId}/${leaf}`;
   if (location.hash !== next) history.replaceState(null, '', next);
@@ -199,6 +247,20 @@ function writeHash() {
   document.documentElement.dataset.phase = track === 'experiment' ? 'experiment' : phase;
   document.documentElement.dataset.track = track;
   syncExperimentExpand();
+}
+
+function enterFreeLab() {
+  freeLabMode = true;
+  playing = false;
+  ui.drag = null;
+  if (guidedState) guidedState.drag = null;
+  writeHash();
+  render();
+}
+
+function exitFreeLab() {
+  freeLabMode = false;
+  loadLesson(lessonId, track === 'experiment' ? 'experiment' : phase);
 }
 
 function syncTopBarHeight() {
@@ -219,6 +281,7 @@ const LOAD_TOAST_MS = 8000;
 
 async function loadLesson(nextId, nextPhase) {
   const token = ++loadToken;
+  freeLabMode = false;
   lessonId = nextId;
   if (nextPhase === 'experiment') {
     track = 'experiment';
@@ -235,6 +298,7 @@ async function loadLesson(nextId, nextPhase) {
   playing = false;
   picks = {};
   marked = false;
+  guidedState = createGuidedState(wanted);
   writeHash();
   render();
   if (!wanted) {
@@ -318,9 +382,25 @@ function cssSize() {
 
 function draw() {
   const { w, h } = cssSize();
-  const s = sim();
   ctx.clearRect(0, 0, w, h);
-  if (!s || w < 2 || h < 2) {
+  if (w < 2 || h < 2) {
+    ctx.fillStyle = '#f3efe6';
+    ctx.fillRect(0, 0, w, h);
+    paintReadouts(null);
+    return;
+  }
+  if (freeLabMode) {
+    drawFreeLab(ctx, w, h, freeLabState, lang);
+    paintFreeLabReadouts();
+    return;
+  }
+  if (needsGuidedSetup()) {
+    drawGuidedBench(ctx, w, h, guidedState, lang);
+    paintGuidedReadouts();
+    return;
+  }
+  const s = sim();
+  if (!s) {
     ctx.fillStyle = '#f3efe6';
     ctx.fillRect(0, 0, w, h);
     paintReadouts(null);
@@ -343,6 +423,47 @@ function draw() {
     throw err;
   }
   paintReadouts(d);
+}
+
+function paintGuidedReadouts() {
+  const host = document.getElementById('readouts');
+  host.replaceChildren();
+  const title = document.createElement('p');
+  title.className = 'readout-kicker';
+  title.textContent = t(lang, 'guidedSetup');
+  host.appendChild(title);
+  const rowEl = document.createElement('div');
+  const k = document.createElement('span');
+  k.textContent = t(lang, 'guidedHint');
+  const v = document.createElement('strong');
+  v.textContent = t(lang, 'guidedIncomplete');
+  rowEl.append(k, v);
+  host.appendChild(rowEl);
+}
+
+function paintFreeLabReadouts() {
+  const host = document.getElementById('readouts');
+  host.replaceChildren();
+  const title = document.createElement('p');
+  title.className = 'readout-kicker';
+  title.textContent = t(lang, 'freeLab');
+  host.appendChild(title);
+  const rowEl = document.createElement('div');
+  const k = document.createElement('span');
+  k.textContent = t(lang, 'freeLabGear');
+  const v = document.createElement('strong');
+  v.textContent = String(freeLabState.items.length);
+  rowEl.append(k, v);
+  host.appendChild(rowEl);
+  if (freeLabState.match) {
+    const matchRow = document.createElement('div');
+    const mk = document.createElement('span');
+    mk.textContent = t(lang, 'freeLabMatch');
+    const mv = document.createElement('strong');
+    mv.textContent = lang === 'zh' ? freeLabState.match.title.zh : freeLabState.match.title.en;
+    matchRow.append(mk, mv);
+    host.appendChild(matchRow);
+  }
 }
 
 function paintReadouts(d) {
@@ -454,10 +575,34 @@ function renderChrome() {
     }
   }
   document.getElementById('search').placeholder = t(lang, 'search');
+  ensureFreeLabButton();
+  const freeBtn = document.getElementById('free-lab');
+  if (freeBtn) {
+    freeBtn.textContent = t(lang, 'freeLab');
+    freeBtn.setAttribute('aria-pressed', freeLabMode ? 'true' : 'false');
+    freeBtn.classList.toggle('on', freeLabMode);
+  }
   const swText = document.getElementById('sw-update-text');
   const swBtn = document.getElementById('sw-reload');
   if (swText) swText.textContent = t(lang, 'swUpdate');
   if (swBtn) swBtn.textContent = t(lang, 'swReload');
+}
+
+function ensureFreeLabButton() {
+  if (document.getElementById('free-lab')) return;
+  const langHost = document.querySelector('.lang');
+  if (!langHost) return;
+  const freeBtn = document.createElement('button');
+  freeBtn.type = 'button';
+  freeBtn.id = 'free-lab';
+  freeBtn.className = 'free-lab-btn';
+  freeBtn.setAttribute('aria-pressed', 'false');
+  freeBtn.textContent = t(lang, 'freeLab');
+  freeBtn.addEventListener('click', () => {
+    if (freeLabMode) exitFreeLab();
+    else enterFreeLab();
+  });
+  langHost.prepend(freeBtn);
 }
 
 function readUniFolds() {
@@ -583,6 +728,36 @@ function renderTree() {
 function renderTeach() {
   const host = document.getElementById('teach');
   host.replaceChildren();
+  if (freeLabMode) {
+    const head = document.createElement('header');
+    const crumb = document.createElement('p');
+    crumb.className = 'crumb';
+    crumb.textContent = t(lang, 'freeLab');
+    const h = document.createElement('h2');
+    h.textContent = t(lang, 'freeLabTitle');
+    head.append(crumb, h);
+    host.appendChild(head);
+    const body = document.createElement('div');
+    body.className = 'phase-body';
+    body.append(paragraph(t(lang, 'freeLabBody')));
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'ghost';
+    clearBtn.textContent = t(lang, 'freeLabClear');
+    clearBtn.addEventListener('click', () => {
+      clearFreeLab(freeLabState);
+      draw();
+      renderTeach();
+    });
+    const exit = document.createElement('button');
+    exit.type = 'button';
+    exit.className = 'primary';
+    exit.textContent = t(lang, 'freeLabExit');
+    exit.addEventListener('click', () => exitFreeLab());
+    body.append(clearBtn, exit);
+    host.append(body, sourcesBlock());
+    return;
+  }
   const current = row();
   const s = sim();
   const head = document.createElement('header');
@@ -639,7 +814,10 @@ function renderTeach() {
       if (id === 'theory') {
         experimentExpand = false;
         clearWrongLeavingDebug(prev, phase, ui);
-      } else clearWrongLeavingDebug(prev, 'introduce', ui);
+      } else {
+        clearWrongLeavingDebug(prev, 'introduce', ui);
+        ensureGuidedForSim(current.lesson.sim);
+      }
       writeHash();
       renderTeach();
       draw();
@@ -675,6 +853,21 @@ function renderTeach() {
   };
 
   if (track === 'experiment') {
+    if (guidedState) {
+      body.append(paragraph(
+        guidedState.complete ? t(lang, 'guidedReady') : t(lang, 'guidedHint'),
+      ));
+      const resetSetup = document.createElement('button');
+      resetSetup.type = 'button';
+      resetSetup.className = 'ghost';
+      resetSetup.textContent = t(lang, 'guidedReset');
+      resetSetup.addEventListener('click', () => {
+        guidedState = resetGuidedState(guidedState);
+        renderTeach();
+        draw();
+      });
+      body.appendChild(resetSetup);
+    }
     if (current.lesson.procedure) body.append(procedureBlock(current.lesson.procedure, current.lesson.sim));
     else body.append(paragraph(t(lang, 'experimentEmpty')));
     const back = document.createElement('button');
@@ -1021,6 +1214,26 @@ function pointerEvent(ev) {
 }
 
 canvas.addEventListener('pointerdown', (ev) => {
+  if (freeLabMode) {
+    canvas.setPointerCapture(ev.pointerId);
+    const { w, h } = cssSize();
+    const r = freeLabPointer(pointerEvent(ev), freeLabState, w, h);
+    if (r.changed) {
+      draw();
+      renderTeach();
+    }
+    return;
+  }
+  if (needsGuidedSetup()) {
+    canvas.setPointerCapture(ev.pointerId);
+    const { w, h } = cssSize();
+    const r = guidedPointer(pointerEvent(ev), guidedState, w, h);
+    if (r.changed) {
+      draw();
+      if (guidedState.complete) renderTeach();
+    }
+    return;
+  }
   if (phase === 'check') return;
   const s = sim();
   if (!s?.pointer) return;
@@ -1029,12 +1242,45 @@ canvas.addEventListener('pointerdown', (ev) => {
   if (patch) applyPointer(patch);
 });
 canvas.addEventListener('pointermove', (ev) => {
+  if (freeLabMode) {
+    if (!freeLabState.drag) return;
+    const { w, h } = cssSize();
+    const r = freeLabPointer(pointerEvent(ev), freeLabState, w, h);
+    if (r.changed) draw();
+    return;
+  }
+  if (needsGuidedSetup()) {
+    if (!guidedState.drag) return;
+    const { w, h } = cssSize();
+    const r = guidedPointer(pointerEvent(ev), guidedState, w, h);
+    if (r.changed) draw();
+    return;
+  }
   if (!ui.drag) return;
   const s = sim();
   const patch = s?.pointer?.(pointerEvent(ev), params, derived(), ui);
   if (patch) applyPointer(patch);
 });
 canvas.addEventListener('pointerup', (ev) => {
+  if (freeLabMode) {
+    const { w, h } = cssSize();
+    const r = freeLabPointer(pointerEvent(ev), freeLabState, w, h);
+    if (r.changed || r.consumed) {
+      draw();
+      renderTeach();
+    }
+    return;
+  }
+  if (needsGuidedSetup()) {
+    const wasIncomplete = !guidedState.complete;
+    const { w, h } = cssSize();
+    const r = guidedPointer(pointerEvent(ev), guidedState, w, h);
+    if (r.changed) {
+      draw();
+      if (wasIncomplete && guidedState.complete) renderTeach();
+    } else draw();
+    return;
+  }
   const s = sim();
   const patch = s?.pointer?.(pointerEvent(ev), params, derived(), ui);
   ui.drag = null;
@@ -1050,8 +1296,20 @@ window.addEventListener('resize', () => {
   resize();
 });
 new ResizeObserver(() => resize()).observe(document.querySelector('.stage-wrap'));
-window.addEventListener('hashchange', () => { parseHash(); loadLesson(lessonId, phase); });
+window.addEventListener('hashchange', () => {
+  parseHash();
+  if (freeLabMode) {
+    writeHash();
+    render();
+    return;
+  }
+  loadLesson(lessonId, phase);
+});
 window.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && freeLabMode) {
+    exitFreeLab();
+    return;
+  }
   if (ev.key !== 'Escape' || !experimentExpand) return;
   experimentExpand = false;
   syncExperimentExpand();
@@ -1080,7 +1338,12 @@ if (!findLesson(bookId, lessonId)) {
   lessonId = DEFAULT_ROUTE.lessonId;
   phase = DEFAULT_ROUTE.phase;
 }
-loadLesson(lessonId, phase);
+if (freeLabMode) {
+  writeHash();
+  render();
+} else {
+  loadLesson(lessonId, phase);
+}
 requestAnimationFrame(tick);
 
 function showSwUpdate() {

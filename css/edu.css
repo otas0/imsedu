@@ -56,7 +56,7 @@ button { cursor: pointer; }
   color: white;
   border-color: var(--dark);
 }
-.lang { grid-area: lang; display: flex; gap: 6px; flex: 0 0 auto; }
+.lang { grid-area: lang; display: flex; gap: 6px; flex: 0 0 auto; align-items: center; }
 /* Auto width so 「中文」never clips; keep ≥44px tap. Do not pair fixed width with side padding. */
 .lang button {
   width: auto;
@@ -66,6 +66,22 @@ button { cursor: pointer; }
   flex: 0 0 auto;
   line-height: 1;
   white-space: nowrap;
+}
+.lang .free-lab-btn {
+  border: 1px solid var(--line);
+  background: white;
+  border-radius: 999px;
+  padding: 0 12px;
+  height: 32px;
+}
+.lang .free-lab-btn.on,
+.lang .free-lab-btn[aria-pressed="true"] {
+  background: var(--dark);
+  color: white;
+  border-color: var(--dark);
+}
+html[data-free-lab="1"] .layout aside .search {
+  opacity: 0.85;
 }
 
 .layout {

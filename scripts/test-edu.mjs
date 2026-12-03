@@ -511,6 +511,44 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
   assert(noFig.length === 0, `every ready sim needs a steps[0] schematic: ${noFig.slice(0, 8).join(',')}`);
   assert(LAB_FIGURE_SIMS.length >= 20, 'LAB_FIGURE_SIMS lists mapped sims');
 }
+{
+  const { EQUIPMENT, EQUIPMENT_IDS, EQUIPMENT_GROUPS } = await import('../js/lab/equipment.js');
+  const { GUIDED_LAYOUTS, guidedLayoutFor, guidedSimIds } = await import('../js/lab/guided-layouts.js');
+  const { createGuidedState, guidedIsComplete, guidedPointer } = await import('../js/lab/guided-bench.js');
+  const { createFreeLabState, detectAssembly, freeLabPointer } = await import('../js/lab/free-lab.js');
+  assert(EQUIPMENT_IDS.length >= 20 && EQUIPMENT_IDS.length <= 40, `junior equipment count ${EQUIPMENT_IDS.length}`);
+  assert(EQUIPMENT_GROUPS.every((g) => g.id !== 'university'), 'no university equipment group');
+  for (const id of guidedSimIds()) {
+    assert(!id.startsWith('uni-'), `guided layout stays junior: ${id}`);
+    const layout = GUIDED_LAYOUTS[id];
+    for (const equip of layout.tray) assert(EQUIPMENT[equip], `tray gear ${equip} in ${id}`);
+    for (const slot of layout.slots) assert(EQUIPMENT[slot.equip], `slot gear ${slot.equip} in ${id}`);
+  }
+  assert(guidedLayoutFor('plane-mirror'), 'plane-mirror guided layout');
+  assert(!guidedLayoutFor('ising'), 'no guided layout for university/abstract sims');
+  const g = createGuidedState('plane-mirror');
+  assert(g && !guidedIsComplete(g), 'guided starts incomplete');
+  g.placed.obj = 'candle';
+  g.placed.glass = 'glassPlate';
+  g.placed.match = 'candle';
+  assert(guidedIsComplete(g), 'guided completes when slots match');
+  const drop = createGuidedState('reflection');
+  const hit = guidedPointer({ type: 'down', x: 44, y: 368 }, drop, 400, 400);
+  assert(hit.consumed, 'guided tray pointer hits');
+  const free = createFreeLabState();
+  free.items = [
+    { id: 'a', equip: 'candle', x: 100, y: 100 },
+    { id: 'b', equip: 'candle', x: 120, y: 100 },
+    { id: 'c', equip: 'glassPlate', x: 140, y: 100 },
+  ];
+  const match = detectAssembly(free.items);
+  assert(match?.simId === 'plane-mirror', 'free-lab detects plane-mirror tray');
+  const tab = freeLabPointer({ type: 'down', x: 20, y: 14 }, free, 640, 400);
+  assert(tab.consumed, 'free-lab group tab hit');
+}
+assert(appJs.includes("parts[0] === 'lab'") && appJs.includes('enterFreeLab'), 'app wires #/lab free canvas');
+assert(appJs.includes('needsGuidedSetup') && appJs.includes('drawGuidedBench'), 'app gates Experiment on guided setup');
+assert(appJs.includes('ensureFreeLabButton'), 'app mounts free-lab entry in chrome');
 assert(!indexHtml.includes('immspfee-education-logo'), 'index has no education logo asset');
 assert(!/class="brand"/.test(indexHtml), 'header has no brand cell');
 assert(!indexHtml.includes('IMMSPFEE Education</a>'), 'header has no text wordmark');
@@ -536,6 +574,8 @@ assert(i18nJs.includes("queuedTitle: 'Mapped, not simulated yet'"), 'empty-state
 assert(!/ready:\s*'Ready'/.test(i18nJs), 'i18n has no Ready chip string');
 assert(!/exam:\s*'Exam'/.test(i18nJs), 'i18n has no Exam chip string');
 assert(i18nJs.includes('simLoading') && i18nJs.includes('simLoadFail'), 'i18n loading / fail strings');
+assert(i18nJs.includes("freeLab: 'Free lab'") && i18nJs.includes("freeLab: '自由实验室'"), 'freeLab EN/ZH');
+assert(i18nJs.includes('guidedSetup') && i18nJs.includes('guidedReset'), 'guided setup i18n');
 const curriculaIndex = readFileSync(new URL('../js/curricula/index.js', import.meta.url), 'utf8');
 assert(curriculaIndex.includes('?v=__BUILD__'), 'curricula entry imports use stamped bust');
 const swJs = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');

@@ -222,6 +222,9 @@ export function placeEquipAt(state, equip, x, y, stage) {
   const placed = { id, equip, x, y };
   if (equip === 'switch') placed.props = { closed: true };
   if (equip === 'stopwatch') placed.props = { t: 0 };
+  if (equip === 'laserPen' || equip === 'parallelSource' || equip === 'pointSource') {
+    placed.props = { angle: 0 };
+  }
   state.items.push(placed);
   snapItem(state, placed, stage);
   clampItem(placed, stage?.w || state.stageW, stage?.h || state.stageH);
@@ -239,6 +242,9 @@ export function smartSpawnPoint(state, equip, w, h) {
   const recipes = {
     opticalRail: { x: cx, y: stage.y0 + stage.sh * 0.70 },
     candle: { x: stage.x0 + stage.sw * 0.28, y: cy },
+    laserPen: { x: stage.x0 + stage.sw * 0.24, y: cy },
+    parallelSource: { x: stage.x0 + stage.sw * 0.22, y: cy },
+    pointSource: { x: stage.x0 + stage.sw * 0.26, y: cy },
     convexLens: { x: cx, y: cy },
     concaveLens: { x: cx, y: cy },
     screen: { x: stage.x0 + stage.sw * 0.72, y: cy },
@@ -428,6 +434,41 @@ export function moveSelectedTo(state, id, x, y) {
   return true;
 }
 
+/** Rotate ray sources (and any gear with props.angle) by delta degrees. */
+export function rotateSelected(state, deltaDeg) {
+  const ids = selectionOf(state);
+  if (!ids.length) return false;
+  const targets = ids
+    .map((id) => state.items.find((e) => e.id === id))
+    .filter((it) => it && (it.equip === 'laserPen' || it.equip === 'parallelSource' || it.equip === 'pointSource'));
+  if (!targets.length) return false;
+  pushHistory(state);
+  for (const it of targets) {
+    if (!it.props) it.props = { angle: 0 };
+    const a = (Number(it.props.angle) || 0) + deltaDeg;
+    it.props.angle = ((a % 360) + 360) % 360;
+    if (it.props.angle > 180) it.props.angle -= 360;
+  }
+  return true;
+}
+
+export function setSelectedAngle(state, angleDeg) {
+  const ids = selectionOf(state);
+  if (ids.length !== 1) return false;
+  const it = state.items.find((e) => e.id === ids[0]);
+  if (!it || !(it.equip === 'laserPen' || it.equip === 'parallelSource' || it.equip === 'pointSource')) {
+    return false;
+  }
+  pushHistory(state);
+  if (!it.props) it.props = {};
+  let a = Number(angleDeg);
+  if (!Number.isFinite(a)) return false;
+  a = ((a % 360) + 360) % 360;
+  if (a > 180) a -= 360;
+  it.props.angle = a;
+  return true;
+}
+
 export function cycleItemSelection(state, dir = 1) {
   if (!state.items.length) return false;
   const ids = state.items.map((it) => it.id);
@@ -460,8 +501,8 @@ function clampItem(it, w, h) {
 function isOpticsEquip(equip) {
   const tags = EQUIPMENT[equip]?.tags || [];
   return tags.includes('optics') || tags.includes('lens') || tags.includes('mirror')
-    || tags.includes('light') || tags.includes('object') || equip === 'candle'
-    || equip === 'screen' || equip === 'pinholeCard';
+    || tags.includes('light') || tags.includes('object') || tags.includes('ray')
+    || equip === 'candle' || equip === 'screen' || equip === 'pinholeCard';
 }
 
 function isCircuitEquip(equip) {
@@ -761,9 +802,9 @@ function syncProbes(state, scene) {
 
 function drawEmptyTips(ctx, w, h, lang) {
   const tips = [
-    { zh: '蜡烛 + 平面镜 → 虚像与反射', en: 'Candle + mirror → image & reflection' },
+    { zh: '激光笔 / 平行光 / 点光源 → 反射与折射', en: 'Laser / parallel / point source → reflect & refract' },
+    { zh: '平行光源 + 凸透镜 → 会聚于焦点', en: 'Parallel rays + convex lens → focus at F' },
     { zh: '电源 + 灯泡 → 通路亮灯（可与光学并存）', en: 'Cell + lamp → lights (mix with optics)' },
-    { zh: '多组器材可同时放在同一台面', en: 'Several assemblies can share one bench' },
   ];
   const x0 = TOOLBAR_W + 28;
   const y0 = h * 0.38;
@@ -1116,6 +1157,7 @@ export function drawFreeLab(ctx, w, h, state, lang) {
     if (!inFocus) ctx.globalAlpha = 0.55;
     const opts = {
       lit: it.equip === 'candle' || (it.equip === 'lamp' && !!state.scene?.lampOn && inFocus),
+      angle: it.props?.angle ?? 0,
     };
     if (it.equip === 'switch') {
       opts.closed = it.props?.closed !== false && !!state.scene?.switchClosed;
@@ -1178,8 +1220,8 @@ export function drawFreeLab(ctx, w, h, state, lang) {
   ctx.fillText(
     L(
       lang,
-      `选择 ${nSel} · ${snapLabel} · 框选/⇧点选 · ⌘C/V · Tab 切换件 ${curTxt}`,
-      `Select ${nSel} · ${snapLabel} · marquee/⇧click · ⌘C/V · Tab items ${curTxt}`,
+      `选择 ${nSel} · ${snapLabel} · 框选/⇧点选 · ⌘C/V · [ ] 旋转 · Tab 切换件 ${curTxt}`,
+      `Select ${nSel} · ${snapLabel} · marquee/⇧click · ⌘C/V · [ ] rotate · Tab items ${curTxt}`,
     ),
     TOOLBAR_W + 16,
     40,
@@ -1464,6 +1506,9 @@ export function freeLabPointer(ev, state, w, h) {
         const placed = { id, equip: drag.equip, x: dropX, y: dropY };
         if (drag.equip === 'switch') placed.props = { closed: true };
         if (drag.equip === 'stopwatch') placed.props = { t: 0 };
+        if (drag.equip === 'laserPen' || drag.equip === 'parallelSource' || drag.equip === 'pointSource') {
+          placed.props = { angle: 0 };
+        }
         state.items.push(placed);
         snapItem(state, placed, { w, h });
         clampItem(placed, w, h);
@@ -1612,6 +1657,13 @@ export function freeLabKey(ev, state) {
     }
     const ok = cycleItemSelection(state, ev.shiftKey ? -1 : 1);
     return { consumed: true, changed: ok };
+  }
+  // ,[.] rotate ray sources (Shift = 15°, else 5°).
+  if (ev.key === '[' || ev.key === ']' || ev.key === ',' || ev.key === '.') {
+    const big = ev.shiftKey ? 15 : 5;
+    const dir = (ev.key === ']' || ev.key === '.') ? big : -big;
+    const ok = rotateSelected(state, dir);
+    return { consumed: ok, changed: ok };
   }
   const step = ev.altKey ? 1 : (ev.shiftKey ? 10 : 2);
   if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight' || ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {

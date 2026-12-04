@@ -83,6 +83,8 @@ export const STR = {
     canvasAlignBottom: 'Align bottom',
     canvasDistH: 'Distribute H',
     canvasDistV: 'Distribute V',
+    canvasAngle: 'Angle °',
+    canvasRotate: 'Rotate',
   },
   zh: {
     kicker: '教育版',
@@ -168,6 +170,8 @@ export const STR = {
     canvasAlignBottom: '底对齐',
     canvasDistH: '水平分布',
     canvasDistV: '垂直分布',
+    canvasAngle: '角度 °',
+    canvasRotate: '旋转',
   },
 };
 

@@ -46,8 +46,10 @@ import {
   pasteClipboard,
   alignSelection,
   moveSelectedTo,
+  rotateSelected,
+  setSelectedAngle,
 } from './lab/free-lab.js?v=__BUILD__';
-import { EQUIPMENT, hitEquipment } from './lab/equipment.js?v=__BUILD__';
+import { EQUIPMENT, hitEquipment, isRaySource } from './lab/equipment.js?v=__BUILD__';
 
 const DEV_TOAST = new URLSearchParams(location.search).has('dev');
 const narrowMq = window.matchMedia('(max-width: 768px)');
@@ -829,6 +831,40 @@ function renderTeach() {
           lab.appendChild(input);
           insp.appendChild(lab);
         }
+        if (isRaySource(sel.equip)) {
+          const lab = document.createElement('label');
+          lab.textContent = t(lang, 'canvasAngle');
+          const input = document.createElement('input');
+          input.type = 'number';
+          input.step = '1';
+          input.value = String(Math.round(sel.props?.angle || 0));
+          input.addEventListener('change', () => {
+            if (setSelectedAngle(freeLabState, Number(input.value))) {
+              persistFreeLab(freeLabState);
+              draw();
+              renderTeach();
+            }
+          });
+          lab.appendChild(input);
+          insp.appendChild(lab);
+          const rotRow = document.createElement('div');
+          rotRow.className = 'tracks';
+          for (const [delta, label] of [[-15, '−15°'], [15, '+15°']]) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'ghost';
+            btn.textContent = label;
+            btn.addEventListener('click', () => {
+              if (rotateSelected(freeLabState, delta)) {
+                persistFreeLab(freeLabState);
+                draw();
+                renderTeach();
+              }
+            });
+            rotRow.appendChild(btn);
+          }
+          insp.appendChild(rotRow);
+        }
         body.appendChild(insp);
       }
     }
@@ -1439,6 +1475,17 @@ canvas.addEventListener('contextmenu', (ev) => {
     add(t(lang, 'canvasDelete'), () => {
       if (deleteSelected(freeLabState)) { persistFreeLab(freeLabState); draw(); renderTeach(); }
     });
+    const raySel = selectionOf(freeLabState)
+      .map((id) => freeLabState.items.find((e) => e.id === id))
+      .some((it) => it && isRaySource(it.equip));
+    if (raySel) {
+      add(`${t(lang, 'canvasRotate')} −15°`, () => {
+        if (rotateSelected(freeLabState, -15)) { persistFreeLab(freeLabState); draw(); renderTeach(); }
+      });
+      add(`${t(lang, 'canvasRotate')} +15°`, () => {
+        if (rotateSelected(freeLabState, 15)) { persistFreeLab(freeLabState); draw(); renderTeach(); }
+      });
+    }
   }
   add(t(lang, 'canvasSelectAll'), () => {
     if (selectAllFreeLab(freeLabState)) { draw(); renderTeach(); }

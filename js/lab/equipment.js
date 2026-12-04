@@ -405,6 +405,113 @@ export const EQUIPMENT = {
       ctx.restore();
     },
   },
+  /** Directed single beam; `props.angle` in degrees (0 = +x, screen y-down). */
+  laserPen: {
+    id: 'laserPen', group: 'optics', w: 56, h: 22, tags: ['light', 'ray'],
+    label: (lang) => L(lang, '激光笔', 'Laser pen'),
+    draw: (ctx, x, y, o = {}) => {
+      const ang = ((o.angle ?? 0) * Math.PI) / 180;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(ang);
+      withShadow(ctx, () => {
+        bevelBody(ctx, -22, -6, 36, 12, 3, '#2c2c2c', 'rgba(255,255,255,0.25)');
+      }, 3, 0.14);
+      roundRect(ctx, -22, -6, 36, 12, 3);
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      // Nose / aperture
+      ctx.fillStyle = '#c4491d';
+      ctx.beginPath();
+      ctx.arc(16, 0, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      // Stub beam (full scene draws the live ray)
+      ctx.strokeStyle = RAY;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(20, 0);
+      ctx.lineTo(34, 0);
+      ctx.stroke();
+      ctx.restore();
+    },
+  },
+  /** Box that emits parallel rays; `props.angle` aims the bundle. */
+  parallelSource: {
+    id: 'parallelSource', group: 'optics', w: 48, h: 44, tags: ['light', 'ray'],
+    label: (lang) => L(lang, '平行光源', 'Parallel source'),
+    draw: (ctx, x, y, o = {}) => {
+      const ang = ((o.angle ?? 0) * Math.PI) / 180;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(ang);
+      withShadow(ctx, () => {
+        bevelBody(ctx, -18, -16, 28, 32, 4, '#d8e4f0', 'rgba(255,255,255,0.5)');
+      }, 3, 0.12);
+      roundRect(ctx, -18, -16, 28, 32, 4);
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      // Slit grill
+      ctx.strokeStyle = MUTED;
+      ctx.lineWidth = 1;
+      for (const yy of [-10, 0, 10]) {
+        ctx.beginPath();
+        ctx.moveTo(6, yy);
+        ctx.lineTo(12, yy);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = RAY;
+      ctx.lineWidth = 1.6;
+      for (const yy of [-10, 0, 10]) {
+        ctx.beginPath();
+        ctx.moveTo(14, yy);
+        ctx.lineTo(28, yy);
+        ctx.stroke();
+      }
+      ctx.restore();
+    },
+  },
+  /** Divergent point source; `props.angle` aims the fan centre. */
+  pointSource: {
+    id: 'pointSource', group: 'optics', w: 36, h: 36, tags: ['light', 'ray', 'object'],
+    label: (lang) => L(lang, '点光源', 'Point source'),
+    draw: (ctx, x, y, o = {}) => {
+      const ang = ((o.angle ?? 0) * Math.PI) / 180;
+      ctx.save();
+      ctx.translate(x, y);
+      withShadow(ctx, () => {
+        ctx.beginPath();
+        ctx.arc(0, 0, 10, 0, Math.PI * 2);
+        ctx.fillStyle = '#fff0c8';
+        ctx.fill();
+      }, 4, 0.16);
+      const glow = ctx.createRadialGradient(0, 0, 1, 0, 0, 12);
+      glow.addColorStop(0, '#fff8e0');
+      glow.addColorStop(0.55, '#ffd078');
+      glow.addColorStop(1, 'rgba(196,73,29,0.2)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.strokeStyle = RAY;
+      ctx.lineWidth = 1.4;
+      for (const d of [-28, -14, 0, 14, 28]) {
+        const a = ang + (d * Math.PI) / 180;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * 12, Math.sin(a) * 12);
+        ctx.lineTo(Math.cos(a) * 22, Math.sin(a) * 22);
+        ctx.stroke();
+      }
+      ctx.restore();
+    },
+  },
   block: {
     id: 'block', group: 'mechanics', w: 48, h: 36, tags: ['mass'],
     label: (lang) => L(lang, '木块', 'Block'),
@@ -1198,6 +1305,13 @@ export const EQUIPMENT = {
 };
 
 export const EQUIPMENT_IDS = Object.keys(EQUIPMENT);
+
+/** Placeable ray / beam sources (not imaging candles). */
+export const RAY_SOURCE_IDS = ['laserPen', 'parallelSource', 'pointSource'];
+
+export function isRaySource(equip) {
+  return RAY_SOURCE_IDS.includes(equip);
+}
 
 export const EQUIPMENT_GROUPS = [
   { id: 'optics', zh: '光学', en: 'Optics' },

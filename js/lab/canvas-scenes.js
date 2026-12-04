@@ -16,7 +16,7 @@ import {
   rulerReading, stopwatchReading, balanceReading, thermometerReading,
 } from '../physics/measure.js?v=__BUILD__';
 import {
-  EQUIPMENT, drawEquipment, INK, MUTED, SEC,
+  EQUIPMENT, drawEquipment, isRaySource, INK, MUTED, SEC,
 } from './equipment.js?v=__BUILD__';
 import { GUIDED_LAYOUTS } from './guided-layouts.js?v=__BUILD__';
 
@@ -42,6 +42,45 @@ function many(items, equip) {
   return items.filter((it) => it.equip === equip);
 }
 
+/** Prefer directed ray gear, then candle, for optics sources. */
+function pickLightSource(items) {
+  const order = ['laserPen', 'parallelSource', 'pointSource', 'candle'];
+  for (const id of order) {
+    const it = one(items, id);
+    if (it) {
+      return {
+        item: it,
+        kind: id,
+        x: it.x,
+        y: it.y,
+        angle: Number(it.props?.angle) || 0,
+        synthetic: false,
+      };
+    }
+  }
+  return null;
+}
+
+function rayDir(angleDeg) {
+  const a = (angleDeg * Math.PI) / 180;
+  return { dx: Math.cos(a), dy: Math.sin(a) };
+}
+
+/** Hit of a ray from (x,y) along angle onto a vertical line at mx (finite height). */
+function hitVerticalMirror(srcX, srcY, angleDeg, mx, my, halfH = 34) {
+  const { dx, dy } = rayDir(angleDeg);
+  if (Math.abs(dx) < 1e-6) return null;
+  const t = (mx - srcX) / dx;
+  if (t <= 1) return null;
+  const hy = srcY + dy * t;
+  if (hy < my - halfH || hy > my + halfH) {
+    // Clamp to tip so students still see a miss-hint ray.
+    const cy = Math.max(my - halfH, Math.min(my + halfH, hy));
+    return { x: mx, y: cy, t, miss: Math.abs(hy - cy) > 0.5, rawY: hy };
+  }
+  return { x: mx, y: hy, t, miss: false, rawY: hy };
+}
+
 function countEquip(items) {
   const have = {};
   for (const it of items) have[it.equip] = (have[it.equip] || 0) + 1;
@@ -56,11 +95,19 @@ function hasNeed(have, need) {
 export const CANVAS_RECIPES = [
   { simId: 'circuit', title: { zh: '电路', en: 'Circuit' }, need: { cell: 1, lamp: 1 }, score: 8 },
   { simId: 'convex-lens', title: { zh: '凸透镜成像', en: 'Convex-lens imaging' }, need: { candle: 1, convexLens: 1 }, score: 7 },
+  { simId: 'convex-lens', title: { zh: '平行光会聚', en: 'Parallel focus' }, need: { parallelSource: 1, convexLens: 1 }, score: 7 },
+  { simId: 'convex-lens', title: { zh: '点光源成像', en: 'Point-source imaging' }, need: { pointSource: 1, convexLens: 1 }, score: 6 },
   { simId: 'vision', title: { zh: '近视与远视', en: 'Vision' }, need: { candle: 1, concaveLens: 1 }, score: 6 },
   { simId: 'pinhole', title: { zh: '小孔成像', en: 'Pinhole imaging' }, need: { candle: 1, pinholeCard: 1 }, score: 6 },
   { simId: 'plane-mirror', title: { zh: '平面镜成像', en: 'Plane-mirror imaging' }, need: { candle: 1, planeMirror: 1 }, score: 6 },
   { simId: 'plane-mirror', title: { zh: '平面镜成像', en: 'Plane-mirror imaging' }, need: { candle: 2, glassPlate: 1 }, score: 7 },
   { simId: 'refraction', title: { zh: '光的折射', en: 'Refraction' }, need: { candle: 1, glassPlate: 1 }, score: 5 },
+  { simId: 'refraction', title: { zh: '光的折射', en: 'Refraction' }, need: { laserPen: 1, glassPlate: 1 }, score: 5 },
+  { simId: 'refraction', title: { zh: '光的折射', en: 'Refraction' }, need: { parallelSource: 1, glassPlate: 1 }, score: 5 },
+  { simId: 'refraction', title: { zh: '光的折射', en: 'Refraction' }, need: { pointSource: 1, glassPlate: 1 }, score: 5 },
+  { simId: 'reflection', title: { zh: '光的反射', en: 'Reflection' }, need: { laserPen: 1, planeMirror: 1 }, score: 6 },
+  { simId: 'reflection', title: { zh: '光的反射', en: 'Reflection' }, need: { parallelSource: 1, planeMirror: 1 }, score: 5 },
+  { simId: 'reflection', title: { zh: '光的反射', en: 'Reflection' }, need: { pointSource: 1, planeMirror: 1 }, score: 5 },
   { simId: 'reflection', title: { zh: '光的反射', en: 'Reflection' }, need: { candle: 1, planeMirror: 1 }, score: 4 },
   { simId: 'reflection', title: { zh: '光的反射', en: 'Reflection' }, need: { planeMirror: 1 }, score: 2 },
   { simId: 'refraction', title: { zh: '光的折射', en: 'Refraction' }, need: { glassPlate: 1 }, score: 2 },
@@ -212,71 +259,130 @@ function reflectVertical(dx, dy) {
 }
 
 /**
+ * One reflected ray against a vertical mirror. Returns draw payload + law.
+ * Angle from the surface normal (reflectionLaw).
+ */
+function reflectOne(srcX, srcY, hx, hy, mx) {
+  const faceLeft = srcX <= mx;
+  const nx = faceLeft ? -1 : 1;
+  const approachX = faceLeft ? (mx - srcX) : (srcX - mx);
+  const approachY = hy - srcY;
+  const thetaDeg = Math.abs(Math.atan2(approachY, Math.max(8, approachX)) * 180 / Math.PI);
+  const law = reflectionLaw({ theta: Math.min(80, thetaDeg) });
+  const rayLen = 120;
+  const incLabX = hx - srcX;
+  const incLabY = hy - srcY;
+  const rLabX = -incLabX;
+  const rLabY = incLabY;
+  const rLen = Math.hypot(rLabX, rLabY) || 1;
+  return {
+    faceLeft,
+    nx,
+    law,
+    hx,
+    hy,
+    sx: srcX,
+    sy: srcY,
+    rex: hx + (rLabX / rLen) * rayLen,
+    rey: hy + (rLabY / rLen) * rayLen,
+  };
+}
+
+function offsetsForSource(kind) {
+  if (kind === 'parallelSource') return [-14, 0, 14];
+  if (kind === 'pointSource') return [-28, -14, 0, 14, 28];
+  return [0];
+}
+
+/**
  * Build reflection scene: incident + reflected rays, θi = θr from the normal.
- * Source = candle, or a synthetic aim point left of a lone mirror.
+ * Sources: laser / parallel / point / candle, or a synthetic aim for a lone mirror.
  */
 function sceneReflection(items, lang, probes) {
   const mirror = one(items, 'planeMirror');
   if (!mirror) return null;
-  const candle = one(items, 'candle');
-  const src = candle || (probes?.aim
-    ? { x: probes.aim.x, y: probes.aim.y, synthetic: true }
-    : {
-      x: mirror.x - 110,
-      y: mirror.y - 36,
-      synthetic: true,
-    });
+  const light = pickLightSource(items);
   const mx = mirror.x;
-  const hy = Math.max(mirror.y - 28, Math.min(mirror.y + 28, src.y));
-  const hx = mx;
-  // Angle from the +x normal (mirror faces left if source is left).
-  const faceLeft = src.x <= mx;
-  const nx = faceLeft ? -1 : 1;
-  const approachX = faceLeft ? (mx - src.x) : (src.x - mx);
-  const approachY = hy - src.y;
-  const thetaDeg = Math.abs(Math.atan2(approachY, Math.max(8, approachX)) * 180 / Math.PI);
-  const law = reflectionLaw({ theta: Math.min(80, thetaDeg) });
-  // Reflected: for vertical mirror, rx = -incoming_x component in lab frame.
-  const rayLen = 120;
-  const incLabX = hx - src.x;
-  const incLabY = hy - src.y;
-  const rLabX = -incLabX;
-  const rLabY = incLabY;
-  const rLen = Math.hypot(rLabX, rLabY) || 1;
-  const rex = hx + (rLabX / rLen) * rayLen;
-  const rey = hy + (rLabY / rLen) * rayLen;
+  let primary;
+  const bundle = [];
+
+  if (light && (light.kind === 'laserPen' || light.kind === 'parallelSource' || light.kind === 'pointSource')) {
+    const base = light.angle;
+    for (const off of offsetsForSource(light.kind)) {
+      const ang = light.kind === 'pointSource' ? base + off : base;
+      const ox = light.kind === 'parallelSource'
+        ? light.x - Math.sin((base * Math.PI) / 180) * off
+        : light.x;
+      const oy = light.kind === 'parallelSource'
+        ? light.y + Math.cos((base * Math.PI) / 180) * off
+        : light.y;
+      const hit = hitVerticalMirror(ox, oy, ang, mx, mirror.y);
+      if (!hit) continue;
+      // For directed sources, reconstruct source from ray param if angled.
+      const { dx, dy } = rayDir(ang);
+      const fromX = hit.x - dx * Math.min(140, hit.t);
+      const fromY = hit.y - dy * Math.min(140, hit.t);
+      const oneRay = reflectOne(
+        light.kind === 'pointSource' ? light.x : fromX,
+        light.kind === 'pointSource' ? light.y : fromY,
+        hit.x,
+        hit.y,
+        mx,
+      );
+      oneRay.miss = hit.miss;
+      bundle.push(oneRay);
+    }
+    primary = bundle.find((r) => !r.miss) || bundle[0];
+  } else {
+    const candle = light?.kind === 'candle' ? light.item : one(items, 'candle');
+    const src = candle || (probes?.aim
+      ? { x: probes.aim.x, y: probes.aim.y, synthetic: true }
+      : { x: mirror.x - 110, y: mirror.y - 36, synthetic: true });
+    const hy = Math.max(mirror.y - 28, Math.min(mirror.y + 28, src.y));
+    primary = reflectOne(src.x, src.y, mx, hy, mx);
+    primary.synthetic = !!src.synthetic;
+    bundle.push(primary);
+  }
+
+  if (!primary) return null;
+  const { hx, hy, nx, law, faceLeft, rex, rey, sx, sy } = primary;
   const nLen = 50;
   const nnx = hx + nx * nLen;
   const nny = hy;
+  const aimReady = !!(light || probes?.aim);
+  const score = light?.kind === 'laserPen' ? 6
+    : light && isRaySource(light.kind) ? 5
+      : light?.kind === 'candle' ? 5
+        : 2;
 
-  // Candle, or aim after the user has touched the probe, counts as placement-ready.
-  const aimReady = !!(candle || probes?.aim);
   return {
     kind: 'reflection',
     simId: 'reflection',
     title: { zh: '光的反射', en: 'Reflection' },
-    score: candle ? 5 : 2,
+    score,
     placementOk: aimReady,
-    src,
+    src: { x: sx, y: sy, synthetic: !!primary.synthetic, kind: light?.kind || 'aim' },
     mirror,
     hit: { x: hx, y: hy },
     law,
     draw(ctx, live) {
-      dashLine(ctx, hx, hy - nLen, hx, hy + nLen, MUTED, 1); // mirror tangent hint
+      dashLine(ctx, hx, hy - nLen, hx, hy + nLen, MUTED, 1);
       dashLine(ctx, hx, hy, nnx, nny, MUTED, 1.2);
       label(ctx, L(lang, '法线', 'normal'), nnx + nx * 4, nny - 10, MUTED, 10);
-      arrow(ctx, src.x, src.y, hx, hy, RAY, 2.4);
-      arrow(ctx, hx, hy, rex, rey, RAY2, 2.4);
-      if (src.synthetic) {
+      for (const r of bundle) {
+        const w = r === primary ? 2.4 : 1.5;
+        arrow(ctx, r.sx, r.sy, r.hx, r.hy, RAY, w);
+        if (!r.miss) arrow(ctx, r.hx, r.hy, r.rex, r.rey, RAY2, w);
+      }
+      if (primary.synthetic) {
         ctx.save();
         ctx.fillStyle = RAY;
         ctx.beginPath();
-        ctx.arc(src.x, src.y, 6, 0, Math.PI * 2);
+        ctx.arc(sx, sy, 6, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
-        label(ctx, L(lang, '入射点（可拖）', 'aim (drag)'), src.x, src.y - 14, RAY, 10, 'center');
+        label(ctx, L(lang, '入射点（可拖）', 'aim (drag)'), sx, sy - 14, RAY, 10, 'center');
       }
-      // Angle marks always (equation-backed); law chip when live / placement ready.
       const arcR = live ? 30 : 22;
       angleArc(ctx, hx, hy, -Math.PI / 2, -Math.PI / 2 + (faceLeft ? 1 : -1) * (law.theta * Math.PI / 180), arcR, RAY);
       angleArc(ctx, hx, hy, -Math.PI / 2, -Math.PI / 2 + (faceLeft ? -1 : 1) * (law.thetaR * Math.PI / 180), arcR - 4, RAY2);
@@ -287,15 +393,18 @@ function sceneReflection(items, lang, probes) {
     readout: [
       ro('θᵢ (from normal)', '入射角 θᵢ', `${law.theta.toFixed(1)}°`),
       ro('θᵣ (from normal)', '反射角 θᵣ', `${law.thetaR.toFixed(1)}°`),
+      ro('Source', '光源', light
+        ? (EQUIPMENT[light.kind]?.label(lang) || light.kind)
+        : L(lang, '可拖入射点', 'draggable aim')),
       ro('Law', '定律', L(lang, '反射角等于入射角（从法线量）', 'θᵣ = θᵢ from the normal')),
     ],
-    probes: src.synthetic ? { aim: { x: src.x, y: src.y } } : null,
+    probes: primary.synthetic ? { aim: { x: sx, y: sy } } : null,
   };
 }
 
 /**
  * Refraction through a vertical glass slab (glassPlate).
- * Candle (or synthetic aim) → air→glass→air with Snell; TIR if applicable.
+ * Laser / parallel / point / candle (or synthetic aim) → air→glass→air with Snell.
  */
 function sceneRefraction(items, lang, probes) {
   const glass = one(items, 'glassPlate');
@@ -303,14 +412,30 @@ function sceneRefraction(items, lang, probes) {
   // Prefer refraction when not a dual-candle imaging setup.
   const candles = many(items, 'candle');
   if (candles.length >= 2) return null;
-  const candle = candles[0];
-  const src = candle || (probes?.aim
-    ? { x: probes.aim.x, y: probes.aim.y, synthetic: true }
-    : {
-      x: glass.x - 100,
-      y: glass.y - 30,
-      synthetic: true,
-    });
+  const light = pickLightSource(items);
+  let src;
+  if (light && light.kind !== 'candle') {
+    const ang = light.angle;
+    const faceHint = light.x <= glass.x;
+    const enterFace = faceHint ? glass.x - 10 : glass.x + 10;
+    const hit = hitVerticalMirror(light.x, light.y, ang, enterFace, glass.y, 36);
+    if (hit) {
+      const { dx, dy } = rayDir(ang);
+      src = {
+        x: hit.x - dx * Math.min(120, hit.t),
+        y: hit.y - dy * Math.min(120, hit.t),
+        synthetic: false,
+        kind: light.kind,
+      };
+    } else {
+      src = { x: light.x, y: light.y, synthetic: false, kind: light.kind };
+    }
+  } else {
+    const candle = light?.kind === 'candle' ? light.item : candles[0];
+    src = candle || (probes?.aim
+      ? { x: probes.aim.x, y: probes.aim.y, synthetic: true }
+      : { x: glass.x - 100, y: glass.y - 30, synthetic: true });
+  }
   const slabHalf = 10;
   const left = glass.x - slabHalf;
   const right = glass.x + slabHalf;
@@ -349,12 +474,13 @@ function sceneRefraction(items, lang, probes) {
     }
   }
 
-  const aimReady = !!(candle || probes?.aim);
+  const aimReady = !!(light || probes?.aim);
+  const score = light && isRaySource(light.kind) ? 5 : light?.kind === 'candle' ? 5 : 2;
   return {
     kind: 'refraction',
     simId: 'refraction',
     title: { zh: '光的折射', en: 'Refraction' },
-    score: candle ? 5 : 2,
+    score,
     placementOk: aimReady && !tir,
     src,
     glass,
@@ -407,19 +533,24 @@ function sceneRefraction(items, lang, probes) {
         }
       }
     },
-    readout: tir
-      ? [
-        ro('θ₁', '入射角 θ₁', `${theta1.toFixed(1)}°`),
-        ro('n₂', '玻璃 n', String(N_GLASS)),
-        ro('Result', '结果', L(lang, '全反射（无折射出射）', 'Total internal reflection')),
-      ]
-      : [
-        ro('θ₁ (air)', '空气中入射角 θ₁', `${theta1.toFixed(1)}°`),
-        ro('θ₂ (glass)', '玻璃中折射角 θ₂', `${(into.theta2 ?? 0).toFixed(1)}°`),
-        ro('n₁ sinθ₁', 'n₁ sinθ₁', (Math.sin((theta1 * Math.PI) / 180)).toFixed(3)),
-        ro('n₂ sinθ₂', 'n₂ sinθ₂', (N_GLASS * Math.sin(((into.theta2 ?? 0) * Math.PI) / 180)).toFixed(3)),
-        ro('Law', '定律', L(lang, '斯涅尔定律 n₁sinθ₁ = n₂sinθ₂', 'Snell: n₁sinθ₁ = n₂sinθ₂')),
-      ],
+    readout: [
+      ro('Source', '光源', light
+        ? (EQUIPMENT[light.kind]?.label(lang) || light.kind)
+        : L(lang, '可拖入射点', 'draggable aim')),
+      ...(tir
+        ? [
+          ro('θ₁', '入射角 θ₁', `${theta1.toFixed(1)}°`),
+          ro('n₂', '玻璃 n', String(N_GLASS)),
+          ro('Result', '结果', L(lang, '全反射（无折射出射）', 'Total internal reflection')),
+        ]
+        : [
+          ro('θ₁ (air)', '空气中入射角 θ₁', `${theta1.toFixed(1)}°`),
+          ro('θ₂ (glass)', '玻璃中折射角 θ₂', `${(into.theta2 ?? 0).toFixed(1)}°`),
+          ro('n₁ sinθ₁', 'n₁ sinθ₁', (Math.sin((theta1 * Math.PI) / 180)).toFixed(3)),
+          ro('n₂ sinθ₂', 'n₂ sinθ₂', (N_GLASS * Math.sin(((into.theta2 ?? 0) * Math.PI) / 180)).toFixed(3)),
+          ro('Law', '定律', L(lang, '斯涅尔定律 n₁sinθ₁ = n₂sinθ₂', 'Snell: n₁sinθ₁ = n₂sinθ₂')),
+        ]),
+    ],
     probes: src.synthetic ? { aim: { x: src.x, y: src.y } } : null,
   };
 }
@@ -485,9 +616,81 @@ function scenePlaneMirror(items, lang) {
   };
 }
 
+/**
+ * Parallel rays through a convex lens → converge at the focal point (u → ∞ ⇒ v = f).
+ */
+function sceneParallelFocus(items, lang) {
+  const lens = one(items, 'convexLens');
+  const src = one(items, 'parallelSource');
+  if (!lens || !src) return null;
+  // Prefer candle imaging when both are present.
+  if (one(items, 'candle')) return null;
+  const rail = one(items, 'opticalRail');
+  const axisY = rail ? rail.y : lens.y;
+  const f = 12;
+  const fPx = f * PX_PER_CM;
+  const ang = Number(src.props?.angle) || 0;
+  const side = src.x <= lens.x ? 1 : -1;
+  const focusX = lens.x + side * fPx;
+  const AXIS_EPS = 14;
+  const aligned = Math.abs(lens.y - axisY) <= AXIS_EPS
+    && Math.abs(src.y - axisY) <= AXIS_EPS + 8
+    && Math.abs(ang) <= 12;
+  const placementOk = aligned;
+  // Object at infinity → image at f (thinLens with large u).
+  const image = thinLens({ u: 1e6, f, h: 1 });
+  return {
+    kind: 'convex-lens',
+    simId: 'convex-lens',
+    title: { zh: '平行光会聚', en: 'Parallel rays → focus' },
+    score: 7,
+    placementOk,
+    readout: [
+      ro('u', '物距 u', '∞'),
+      ro('f', '焦距 f', `${f} cm`),
+      ro('v', '像距 v', `${f} cm`),
+      ro('Law', '定律', L(lang, '平行于主轴的光线经凸透镜后过焦点', 'axial parallel rays meet at F')),
+      ro('Align', '对齐', aligned
+        ? L(lang, '平行光已对准光轴', 'bundle on optical axis')
+        : L(lang, '把平行光源对准光轴（角度≈0°）', 'aim parallel source along the axis (angle ≈ 0°)')),
+    ],
+    draw(ctx, live) {
+      const axisL = rail ? rail.x - 70 : Math.min(src.x, lens.x) - 40;
+      const axisR = rail ? rail.x + 70 : Math.max(src.x, lens.x) + 80;
+      dashLine(ctx, axisL, axisY, axisR, axisY, MUTED, 1);
+      dashLine(ctx, lens.x - fPx, axisY - 8, lens.x - fPx, axisY + 8, MUTED, 1);
+      dashLine(ctx, lens.x + fPx, axisY - 8, lens.x + fPx, axisY + 8, MUTED, 1);
+      label(ctx, 'F', lens.x - fPx, axisY + 18, MUTED, 10, 'center');
+      label(ctx, 'F′', lens.x + fPx, axisY + 18, MUTED, 10, 'center');
+      if (!aligned) {
+        label(ctx, L(lang, '对准光轴后再看会聚', 'align to axis, then focus'), lens.x, axisY - 36, RAY, 11, 'center');
+        return;
+      }
+      const offs = [-14, 0, 14];
+      for (const off of offs) {
+        const y0 = axisY + off;
+        arrow(ctx, src.x + 20 * side, y0, lens.x, y0, RAY, off === 0 ? 2.2 : 1.5);
+        arrow(ctx, lens.x, y0, focusX, axisY, RAY2, off === 0 ? 2.2 : 1.5);
+      }
+      ctx.save();
+      ctx.fillStyle = SEC;
+      ctx.beginPath();
+      ctx.arc(focusX, axisY, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      label(ctx, L(lang, '焦点', 'focus'), focusX, axisY - 14, SEC, 10, 'center');
+      if (live) {
+        label(ctx, 'u→∞ ⇒ v=f', lens.x, axisY + 44, SEC, 11, 'center');
+        label(ctx, `1/v = 1/f − 1/u ≈ 1/f`, lens.x, axisY + 58, MUTED, 10, 'center');
+      }
+    },
+    image,
+  };
+}
+
 function sceneConvexLens(items, lang) {
   const lens = one(items, 'convexLens');
-  const obj = one(items, 'candle');
+  const obj = one(items, 'candle') || one(items, 'pointSource');
   if (!lens || !obj) return null;
   const screen = one(items, 'screen');
   const rail = one(items, 'opticalRail');
@@ -565,13 +768,14 @@ function sceneConvexLens(items, lang) {
   if (Number.isFinite(image.v)) {
     const side = Math.sign(lens.x - obj.x || 1);
     scene.ghost = {
-      equip: 'candle',
+      equip: obj.equip === 'pointSource' ? 'pointSource' : 'candle',
       x: lens.x + side * image.v * PX_PER_CM,
       y: obj.y,
       inverted: image.orient === 'inverted',
       virtual: image.kind === 'virtual',
     };
     scene.readout.push(
+      ro('Object', '物', EQUIPMENT[obj.equip]?.label(lang) || obj.equip),
       ro('v', '像距 v', `${image.v.toFixed(1)} cm`),
       ro('m', '放大率 m', image.m.toFixed(2)),
       ro('Image', '像', L(
@@ -1438,15 +1642,24 @@ function claimIds(kind, items) {
       if (m?.equip === 'glassPlate') return ids(m, ...candles.slice(0, 2), rail);
       return ids(m, candles[0] || one(items, 'candle'), rail);
     }
-    case 'reflection':
-      return ids(one(items, 'planeMirror'), near(one(items, 'planeMirror'), many(items, 'candle'), 220)[0]);
-    case 'refraction':
-      return ids(one(items, 'glassPlate'), near(one(items, 'glassPlate'), many(items, 'candle'), 220)[0]);
+    case 'reflection': {
+      const m = one(items, 'planeMirror');
+      const src = pickLightSource(near(m, items, 260).length ? near(m, items, 260) : items);
+      return ids(m, src?.item);
+    }
+    case 'refraction': {
+      const g = one(items, 'glassPlate');
+      const src = pickLightSource(near(g, items, 260).length ? near(g, items, 260) : items);
+      return ids(g, src?.item);
+    }
     case 'convex-lens': {
       const lens = one(items, 'convexLens');
+      const obj = near(lens, many(items, 'candle'), 220)[0]
+        || near(lens, many(items, 'pointSource'), 220)[0]
+        || near(lens, many(items, 'parallelSource'), 220)[0];
       return ids(
         lens,
-        near(lens, many(items, 'candle'), 220)[0],
+        obj,
         near(lens, many(items, 'screen'), 220)[0],
         near(lens, many(items, 'opticalRail'), 120)[0],
       );
@@ -1569,6 +1782,8 @@ function inferOneScene(items, lang, probes) {
   const glass = one(items, 'glassPlate');
 
   // --- Optics priority ---
+  const light = pickLightSource(items);
+  const hasRay = !!(light && isRaySource(light.kind));
   if (glass && candles.length >= 2) {
     return scenePlaneMirror(items, lang);
   }
@@ -1591,11 +1806,17 @@ function inferOneScene(items, lang, probes) {
     }
     return imaging || refl;
   }
-  if (glass && candles.length === 1) return sceneRefraction(items, lang, probes);
-  if (plane && candles.length === 0) return sceneReflection(items, lang, probes);
-  if (glass && candles.length === 0) return sceneRefraction(items, lang, probes);
+  if (plane && hasRay) return sceneReflection(items, lang, probes);
+  if (glass && (candles.length === 1 || hasRay)) return sceneRefraction(items, lang, probes);
+  if (plane && candles.length === 0 && !hasRay) return sceneReflection(items, lang, probes);
+  if (glass && candles.length === 0 && !hasRay) return sceneRefraction(items, lang, probes);
 
-  if (one(items, 'convexLens') && candles.length) return sceneConvexLens(items, lang);
+  if (one(items, 'convexLens') && one(items, 'parallelSource') && !candles.length) {
+    return sceneParallelFocus(items, lang);
+  }
+  if (one(items, 'convexLens') && (candles.length || one(items, 'pointSource'))) {
+    return sceneConvexLens(items, lang);
+  }
   if (one(items, 'concaveLens') && candles.length) return sceneConcaveLens(items, lang);
   if (one(items, 'pinholeCard') && candles.length) return scenePinhole(items, lang);
 

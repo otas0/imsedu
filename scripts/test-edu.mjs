@@ -785,6 +785,39 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
   assert(selectionOf(free).includes('a') && selectionOf(free).includes('b') && !selectionOf(free).includes('c'), 'marquee selects gear inside the box');
   assert(appJs.includes('alignSelection') && appJs.includes('pasteClipboard'), 'app wires align + clipboard');
   assert(appJs.includes('contextmenu'), 'app mounts canvas context menu');
+  // Placeable ray sources: laser / parallel / point.
+  const { isRaySource, RAY_SOURCE_IDS } = await import('../js/lab/equipment.js');
+  assert(RAY_SOURCE_IDS.length === 3 && RAY_SOURCE_IDS.every(isRaySource), 'three placeable ray sources');
+  assert(EQUIPMENT.laserPen && EQUIPMENT.parallelSource && EQUIPMENT.pointSource, 'ray gear registered');
+  free.items = [
+    { id: 'las', equip: 'laserPen', x: 220, y: 180, props: { angle: -20 } },
+    { id: 'm', equip: 'planeMirror', x: 360, y: 180 },
+  ];
+  const laserRefl = inferScene(free.items, 'zh');
+  assert(laserRefl?.kind === 'reflection' && laserRefl.placementOk, 'laser + mirror → reflection');
+  assert(laserRefl.readout?.some((r) => /激光|Laser/i.test(`${r.zh}${r.en}${r.value}`)), 'reflection names laser source');
+  free.items = [
+    { id: 'par', equip: 'parallelSource', x: 200, y: 200, props: { angle: 0 } },
+    { id: 'lens', equip: 'convexLens', x: 340, y: 200 },
+  ];
+  const parFocus = inferScene(free.items, 'zh');
+  assert(parFocus?.kind === 'convex-lens' && /平行|Parallel|focus/i.test(`${parFocus.title?.zh}${parFocus.title?.en}`), 'parallel + lens → focus scene');
+  assert(parFocus.placementOk, 'co-axial parallel bundle is placement-ready');
+  free.items = [
+    { id: 'pt', equip: 'pointSource', x: 200, y: 180, props: { angle: 0 } },
+    { id: 'm2', equip: 'planeMirror', x: 360, y: 180 },
+  ];
+  assert(inferScene(free.items, 'zh')?.kind === 'reflection', 'point source + mirror → reflection fan');
+  const { rotateSelected, setSelectedAngle, placeEquipAt: placeRay } = await import('../js/lab/free-lab.js');
+  const rayBench = createFreeLabState();
+  placeRay(rayBench, 'laserPen', 240, 180, { w: 640, h: 400 });
+  assert(rayBench.items[0].props?.angle === 0, 'laser places with angle 0');
+  setSelection(rayBench, [rayBench.items[0].id]);
+  assert(rotateSelected(rayBench, 15) && Math.abs(rayBench.items[0].props.angle - 15) < 0.01, 'rotateSelected turns laser');
+  assert(setSelectedAngle(rayBench, -30) && rayBench.items[0].props.angle === -30, 'inspector sets ray angle');
+  assert(appJs.includes('setSelectedAngle') && appJs.includes('rotateSelected'), 'app wires ray angle controls');
+  const i18nRay = readFileSync(new URL('../js/i18n.js', import.meta.url), 'utf8');
+  assert(i18nRay.includes('canvasAngle') && i18nRay.includes("canvasAngle: '角度 °'"), 'ray angle i18n');
 }
 assert(appJs.includes("parts[0] === 'lab'") && appJs.includes('enterFreeLab'), 'app wires #/lab free canvas');
 assert(!appJs.includes('enterPlacement') && !appJs.includes('inPlacementMode') && !appJs.includes('drawGuidedBench'), 'placement mode removed from app');

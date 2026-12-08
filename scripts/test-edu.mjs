@@ -915,6 +915,50 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
     const screenTipY = 200 - tipOff * (v / u);
     near(pinSc.ghost.y, screenTipY + 20, 1.5, 'pinhole ghost seat from similar triangles');
   }
+  // Principal ray (3) must not be gated by a tight |hitY−axis| band.
+  const scenesSrc = readFileSync(new URL('../js/lab/canvas-scenes.js', import.meta.url), 'utf8');
+  assert(!/hitY - axisY\) <= 36/.test(scenesSrc) && !/Math\.abs\(hitY - axisY\) <= 36/.test(scenesSrc), 'lens triad ray (3) not dropped by 36px gate');
+  assert(scenesSrc.includes('LASER_APERTURE_PX'), 'laser aperture matches equipment nose');
+  // Candle reflection uses flame tip, not seat.
+  free.items = [
+    { id: 'c', equip: 'candle', x: 220, y: 200 },
+    { id: 'm', equip: 'planeMirror', x: 360, y: 200 },
+  ];
+  const tipRefl = inferScene(free.items, 'zh');
+  assert(tipRefl?.kind === 'plane-mirror' || tipRefl?.kind === 'reflection' || tipRefl?.reflection, 'candle + mirror builds optics');
+  free.items = [
+    { id: 'c', equip: 'candle', x: 220, y: 200 },
+    { id: 'm', equip: 'planeMirror', x: 360, y: 200 },
+  ];
+  // Prefer pure reflection when probes aim — tip y for candle-only reflection path via glass-free setup.
+  free.items = [
+    { id: 'c', equip: 'candle', x: 200, y: 220 },
+    { id: 'g', equip: 'glassPlate', x: 340, y: 200 },
+  ];
+  {
+    const refr = inferScene(free.items, 'zh');
+    assert(refr?.kind === 'refraction' && refr.src?.y === 200, 'candle refraction leaves from tip (seat−20)');
+  }
+  // Mis-aimed laser at glass: miss, not a false chord.
+  free.items = [
+    { id: 'las', equip: 'laserPen', x: 200, y: 120, props: { angle: -35 } },
+    { id: 'g', equip: 'glassPlate', x: 360, y: 220 },
+  ];
+  const missRefr = inferScene(free.items, 'zh');
+  assert(missRefr?.kind === 'refraction' && missRefr.placementOk === false, 'laser miss at glass is not placement-ready');
+  // Spring scale present but block not hung → float-sink still forms (not buoyancy-weigh).
+  free.items = [
+    { id: 's', equip: 'springScale', x: 160, y: 120 },
+    { id: 'bk', equip: 'beaker', x: 300, y: 220 },
+    { id: 'b', equip: 'block', x: 300, y: 240 },
+  ];
+  {
+    const sc = inferScene(free.items, 'zh');
+    const kinds = sc?.kind === 'mixed'
+      ? (sc.scenes || []).map((s) => s.kind)
+      : [sc?.kind];
+    assert(kinds.includes('float-sink') && !kinds.includes('buoyancy-weigh'), 'unhung scale does not steal float-sink');
+  }
   assert(appJs.includes('canvasExpand') && appJs.includes('syncCanvasExpand'), 'app wires canvas fullscreen');
   assert(appJs.includes("canvasExpand: !canvasExpand") || appJs.includes('canvasExpand = !canvasExpand'), 'canvas expand toggles');
   assert(i18nRay.includes("canvasExpand: '画布全屏'") && i18nRay.includes("canvasExpand: 'Fullscreen canvas'"), 'canvas fullscreen i18n');

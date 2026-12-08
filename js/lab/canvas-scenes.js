@@ -28,6 +28,8 @@ const PX_PER_CM = 6;
 const N_GLASS = 1.5;
 /** Candle flame tip offset above equipment seat (px). All tip-based rays share this. */
 const CANDLE_TIP = 20;
+/** Laser aperture along aim (matches equipment.js nose at local x≈16). */
+const LASER_APERTURE_PX = 16;
 
 function L(lang, zh, en) {
   return lang === 'en' ? en : zh;
@@ -70,7 +72,7 @@ function rayDir(angleDeg) {
 }
 
 /** Emission point at the aperture of a directed source (along its aim). */
-function sourceAperture(light, along = 18) {
+function sourceAperture(light, along = LASER_APERTURE_PX) {
   const { dx, dy } = rayDir(light.angle || 0);
   return { x: light.x + dx * along, y: light.y + dy * along, dx, dy };
 }
@@ -385,8 +387,10 @@ function sceneReflection(items, lang, probes) {
     const src = candle || (probes?.aim
       ? { x: probes.aim.x, y: probes.aim.y, synthetic: true }
       : { x: mirror.x - 110, y: mirror.y - 36, synthetic: true });
-    const hy = Math.max(mirror.y - 28, Math.min(mirror.y + 28, src.y));
-    primary = reflectOne(src.x, src.y, mx, hy, mx);
+    // Candle rays leave the flame tip, not the equipment seat.
+    const sy0 = candle ? src.y - CANDLE_TIP : src.y;
+    const hy = Math.max(mirror.y - 28, Math.min(mirror.y + 28, sy0));
+    primary = reflectOne(src.x, sy0, mx, hy, mx);
     primary.synthetic = !!src.synthetic;
     bundle.push(primary);
   }
@@ -473,16 +477,21 @@ function sceneRefraction(items, lang, probes) {
     const enterFace = faceHint ? glass.x - 10 : glass.x + 10;
     const hit = hitVerticalMirror(origin.x, origin.y, ang, enterFace, glass.y, 36);
     if (hit) {
-      aimedRay = { ox: origin.x, oy: origin.y, ang, hitY: hit.y, miss: hit.miss };
+      aimedRay = { ox: origin.x, oy: origin.y, ang, hitY: hit.y, miss: !!hit.miss };
       src = { x: origin.x, y: origin.y, synthetic: false, kind: light.kind };
     } else {
+      aimedRay = { ox: origin.x, oy: origin.y, ang, hitY: glass.y, miss: true };
       src = { x: origin.x, y: origin.y, synthetic: false, kind: light.kind };
     }
   } else {
     const candle = light?.kind === 'candle' ? light.item : candles[0];
-    src = candle || (probes?.aim
-      ? { x: probes.aim.x, y: probes.aim.y, synthetic: true }
-      : { x: glass.x - 100, y: glass.y - 30, synthetic: true });
+    if (candle) {
+      src = { x: candle.x, y: candle.y - CANDLE_TIP, synthetic: false, kind: 'candle', seatY: candle.y };
+    } else {
+      src = probes?.aim
+        ? { x: probes.aim.x, y: probes.aim.y, synthetic: true }
+        : { x: glass.x - 100, y: glass.y - 30, synthetic: true };
+    }
   }
   const slabHalf = 10;
   const left = glass.x - slabHalf;
@@ -490,6 +499,7 @@ function sceneRefraction(items, lang, probes) {
   const faceLeft = src.x <= glass.x;
   const enterX = faceLeft ? left : right;
   const exitX = faceLeft ? right : left;
+  const beamMiss = !!(aimedRay && aimedRay.miss);
   const hy = aimedRay
     ? Math.max(glass.y - 30, Math.min(glass.y + 30, aimedRay.hitY))
     : Math.max(glass.y - 30, Math.min(glass.y + 30, src.y));
@@ -503,14 +513,14 @@ function sceneRefraction(items, lang, probes) {
   } else {
     theta1 = Math.abs(Math.atan2(dy, Math.max(1e-6, Math.abs(dx))) * 180 / Math.PI);
   }
-  const into = snell({ theta: theta1, n1: 1, n2: N_GLASS });
-  let tirEntry = !!(into.tir || into.theta2 == null);
+  const into = beamMiss ? { tir: false, theta2: null } : snell({ theta: theta1, n1: 1, n2: N_GLASS });
+  let tirEntry = !beamMiss && !!(into.tir || into.theta2 == null);
   let tirExit = false;
   let theta2 = into.theta2;
   let exit = null;
   let pathInside = null;
   let bounceExit = null;
-  if (!tirEntry) {
+  if (!beamMiss && !tirEntry) {
     // Inside slab: ray continues with angle theta2 from normal.
     const signY = Math.sign(dy) || (aimedRay ? Math.sign(Math.sin((aimedRay.ang * Math.PI) / 180)) : 1) || 1;
     const t2 = (theta2 * Math.PI) / 180;
@@ -546,7 +556,7 @@ function sceneRefraction(items, lang, probes) {
     simId: 'refraction',
     title: { zh: '光的折射', en: 'Refraction' },
     score,
-    placementOk: aimReady && !tir,
+    placementOk: aimReady && !tir && !beamMiss,
     src,
     glass,
     into,
@@ -564,6 +574,14 @@ function sceneRefraction(items, lang, probes) {
       ctx.lineTo(right, glass.y + 40);
       ctx.stroke();
       ctx.restore();
+      if (beamMiss && aimedRay) {
+        // True aim misses the slab — do not invent a false chord to the clamped edge.
+        const { dx: rdx, dy: rdy } = rayDir(aimedRay.ang);
+        const missLen = 140;
+        dashLine(ctx, aimedRay.ox, aimedRay.oy, aimedRay.ox + rdx * missLen, aimedRay.oy + rdy * missLen, MUTED, 1.6);
+        label(ctx, L(lang, '光束未打中玻璃板', 'beam misses the plate'), glass.x, glass.y - 48, MUTED, 11, 'center');
+        return;
+      }
       dashLine(ctx, enterX - 40, hy, enterX + 40, hy, MUTED, 1); // rough normal
       arrow(ctx, src.x, src.y, enterX, hy, RAY, 2.4);
       if (src.synthetic) {
@@ -615,21 +633,23 @@ function sceneRefraction(items, lang, probes) {
       ro('Source', '光源', light
         ? (EQUIPMENT[light.kind]?.label(lang) || light.kind)
         : L(lang, '可拖入射点', 'draggable aim')),
-      ...(tir
-        ? [
-          ro('θ₁', '入射角 θ₁', `${theta1.toFixed(1)}°`),
-          ro('n₂', '玻璃 n', String(N_GLASS)),
-          ro('Result', '结果', tirExit
-            ? L(lang, '玻璃→空气全反射（出射面）', 'TIR at glass→air exit face')
-            : L(lang, '全反射（无折射出射）', 'Total internal reflection')),
-        ]
-        : [
-          ro('θ₁ (air)', '空气中入射角 θ₁', `${theta1.toFixed(1)}°`),
-          ro('θ₂ (glass)', '玻璃中折射角 θ₂', `${(into.theta2 ?? 0).toFixed(1)}°`),
-          ro('n₁ sinθ₁', 'n₁ sinθ₁', (Math.sin((theta1 * Math.PI) / 180)).toFixed(3)),
-          ro('n₂ sinθ₂', 'n₂ sinθ₂', (N_GLASS * Math.sin(((into.theta2 ?? 0) * Math.PI) / 180)).toFixed(3)),
-          ro('Law', '定律', L(lang, '斯涅尔定律 n₁sinθ₁ = n₂sinθ₂', 'Snell: n₁sinθ₁ = n₂sinθ₂')),
-        ]),
+      ...(beamMiss
+        ? [ro('Align', '对齐', L(lang, '把光束对准玻璃板', 'aim the beam at the glass plate'))]
+        : tir
+          ? [
+            ro('θ₁', '入射角 θ₁', `${theta1.toFixed(1)}°`),
+            ro('n₂', '玻璃 n', String(N_GLASS)),
+            ro('Result', '结果', tirExit
+              ? L(lang, '玻璃→空气全反射（出射面）', 'TIR at glass→air exit face')
+              : L(lang, '全反射（无折射出射）', 'Total internal reflection')),
+          ]
+          : [
+            ro('θ₁ (air)', '空气中入射角 θ₁', `${theta1.toFixed(1)}°`),
+            ro('θ₂ (glass)', '玻璃中折射角 θ₂', `${(into.theta2 ?? 0).toFixed(1)}°`),
+            ro('n₁ sinθ₁', 'n₁ sinθ₁', (Math.sin((theta1 * Math.PI) / 180)).toFixed(3)),
+            ro('n₂ sinθ₂', 'n₂ sinθ₂', (N_GLASS * Math.sin(((into.theta2 ?? 0) * Math.PI) / 180)).toFixed(3)),
+            ro('Law', '定律', L(lang, '斯涅尔定律 n₁sinθ₁ = n₂sinθ₂', 'Snell: n₁sinθ₁ = n₂sinθ₂')),
+          ]),
     ],
     probes: src.synthetic ? { aim: { x: src.x, y: src.y } } : null,
   };
@@ -667,11 +687,13 @@ function scenePlaneMirror(items, lang) {
       dashLine(ctx, obj.x, tipY, gx, tipImgY, MUTED, 1);
       dashLine(ctx, mirror.x, mirror.y - 50, mirror.x, mirror.y + 50, INK, 1.5);
       if (live) {
-        // Tip construction: horizontal to mirror + undeviated through seat → tip image.
+        // Tip construction only (no fake seat→mirror-centre light ray).
         arrow(ctx, obj.x, tipY, mirror.x, tipY, RAY, 1.8);
         dashLine(ctx, mirror.x, tipY, gx, tipImgY, GHOST, 1.5);
-        arrow(ctx, obj.x, obj.y, mirror.x, mirror.y, RAY2, 1.6);
-        dashLine(ctx, mirror.x, mirror.y, gx, gy, GHOST, 1.4);
+        // Oblique tip ray to a point on the mirror, then dashed to tip image.
+        const my = mirror.y + Math.sign(tipY - mirror.y || -1) * 18;
+        arrow(ctx, obj.x, tipY, mirror.x, my, RAY2, 1.5);
+        dashLine(ctx, mirror.x, my, gx, tipImgY, GHOST, 1.3);
         label(ctx, L(lang, '虚像', 'virtual image'), gx, gy + 40, GHOST, 11, 'center');
         label(ctx, 'd′ = d', (obj.x + gx) / 2, Math.min(tipY, tipImgY) - 16, SEC, 11, 'center');
       }
@@ -944,19 +966,18 @@ function sceneConvexLens(items, lang) {
       arrow(ctx, obj.x, tipY, lens.x, axisY, RAY, 1.3);
       if (image.kind === 'real') arrow(ctx, lens.x, axisY, ix, iy, RAY2, 1.2);
       else dashLine(ctx, lens.x, axisY, ix, iy, GHOST, 1.2);
-      // (3) Through object-side F → emerges parallel (height = image tip).
+      // (3) Through object-side F → emerges parallel to the axis at hitY (= iy by thin lens).
       {
         const den = (fObjX - obj.x) || 1e-6;
         const tLens = (lens.x - obj.x) / den;
         const hitY = tipY + tLens * (axisY - tipY);
-        if (Math.abs(hitY - axisY) <= 36) {
-          arrow(ctx, obj.x, tipY, lens.x, hitY, RAY, 1.2);
-          if (image.kind === 'real') {
-            arrow(ctx, lens.x, hitY, ix, iy, RAY2, 1.2);
-          } else {
-            arrow(ctx, lens.x, hitY, lens.x + prop * 90, hitY, RAY2, 1.2);
-            dashLine(ctx, lens.x, hitY, ix, iy, GHOST, 1.1);
-          }
+        // Always draw the construction (clip only the glyph later if needed).
+        arrow(ctx, obj.x, tipY, lens.x, hitY, RAY, 1.2);
+        if (image.kind === 'real') {
+          arrow(ctx, lens.x, hitY, ix, hitY, RAY2, 1.2); // parallel to axis
+        } else {
+          arrow(ctx, lens.x, hitY, lens.x + prop * 90, hitY, RAY2, 1.2);
+          dashLine(ctx, lens.x, hitY, ix, iy, GHOST, 1.1);
         }
       }
       if (screen) {
@@ -1238,11 +1259,9 @@ function sceneConcaveLens(items, lang) {
         const den = (fFarX - obj.x) || 1e-6;
         const tLens = (lens.x - obj.x) / den;
         const hitY = tipY + tLens * (axisY - tipY);
-        if (Math.abs(hitY - axisY) <= 36) {
-          arrow(ctx, obj.x, tipY, lens.x, hitY, RAY, 1.2);
-          arrow(ctx, lens.x, hitY, lens.x + prop * 90, hitY, RAY2, 1.2);
-          dashLine(ctx, lens.x, hitY, gx, tipImgY, GHOST, 1.1);
-        }
+        arrow(ctx, obj.x, tipY, lens.x, hitY, RAY, 1.2);
+        arrow(ctx, lens.x, hitY, lens.x + prop * 90, hitY, RAY2, 1.2);
+        dashLine(ctx, lens.x, hitY, gx, tipImgY, GHOST, 1.1);
       }
       if (live) {
         label(ctx, `u=${u.toFixed(1)}`, (obj.x + lens.x) / 2, axisY + 28, MUTED, 10, 'center');
@@ -1281,12 +1300,16 @@ function scenePinhole(items, lang) {
       : null,
     readout: [
       ro('u', '物距', `${u.toFixed(1)} cm`),
-      ro('v', '像距', `${v.toFixed(1)} cm`),
       ro('H', '物高', `${Hcm.toFixed(1)} cm`),
-      ro('h', '像高 h=Hv/u', `${img.hImg.toFixed(1)} cm`),
-      ro('|m|', '|m|≈v/u', (v / u).toFixed(2)),
-      ro('Image', '像', L(lang, '倒立实像', 'inverted real')),
-      ro('Spot', '光斑尺度', `${img.spot.toFixed(2)} cm`),
+      ...(screen
+        ? [
+          ro('v', '像距', `${v.toFixed(1)} cm`),
+          ro('h', '像高 h=Hv/u', `${img.hImg.toFixed(1)} cm`),
+          ro('|m|', '|m|≈v/u', (v / u).toFixed(2)),
+          ro('Image', '像', L(lang, '倒立实像', 'inverted real')),
+          ro('Spot', '光斑尺度', `${img.spot.toFixed(2)} cm`),
+        ]
+        : [ro('Screen', '光屏', L(lang, '未放置（先放光屏）', 'missing — place a screen'))]),
       ...(screen && !onOppositeSide
         ? [ro('Align', '对齐', L(lang, '光屏应在小孔另一侧', 'put the screen on the far side of the hole'))]
         : []),
@@ -1425,6 +1448,8 @@ function sceneSpring(items, lang) {
     .sort((a, b) => a.y - b.y)[0];
   const load = hung || one(items, 'weight') || one(items, 'block');
   const hanging = !!(load && Math.abs(load.x - scale.x) < 40 && load.y > scale.y);
+  // Beaker + unhung block belong to float / buoyancy-weigh, not Hooke's law.
+  if (!hanging && one(items, 'beaker') && one(items, 'block')) return null;
   // Map hang gap to extension: slack ~36 px, then ~400 px → 0.12 m full scale.
   const gap = load && hanging ? Math.abs(load.y - scale.y) : 0;
   const x = hanging ? Math.max(0, Math.min(0.18, (gap - 36) / 400)) : 0.04;
@@ -1615,12 +1640,14 @@ function sceneBuoyWeigh(items, lang) {
   if (!scale || !beaker || !block) return null;
   const hanging = Math.abs(block.x - scale.x) < 40 && block.y > scale.y;
   const inLiquid = Math.abs(block.x - beaker.x) < 36 && block.y > beaker.y - 28;
+  // Don't steal float-sink when the block is not hung under the scale.
+  if (!hanging) return null;
   const placementOk = hanging && inLiquid;
   // Fully submerged demo sample denser than water → T = G − Fb.
   const out = weighingBuoyancy({
     V: 5e-5,
     rhoL: 1000,
-    rhoO: placementOk ? 2000 : 2000,
+    rhoO: 2000,
     g: 9.8,
   });
   const Tshow = placementOk ? out.T : out.G; // out of liquid: spring reads weight
@@ -1636,10 +1663,10 @@ function sceneBuoyWeigh(items, lang) {
       ro('F_b', '浮力', `${FbShow.toFixed(2)} N`),
       ro('Reading', '示数 T', `${Tshow.toFixed(2)} N`),
       ro('Law', '定律', placementOk ? 'T = G − Fᵦ' : L(lang, '先悬挂再浸入液体', 'hang, then immerse')),
-      ...(placementOk ? [] : [ro('Align', '对齐', L(lang, '木块挂在测力计下并浸入烧杯', 'hang under scale and immerse in beaker'))]),
+      ...(placementOk ? [] : [ro('Align', '对齐', L(lang, '把木块浸入烧杯', 'immerse the block in the beaker'))]),
     ],
     draw(ctx, live) {
-      dashLine(ctx, scale.x, scale.y + 28, block.x, block.y - 14, hanging ? SEC : MUTED, 1.5);
+      dashLine(ctx, scale.x, scale.y + 28, block.x, block.y - 14, SEC, 1.5);
       arrow(ctx, block.x - 18, block.y, block.x - 18, block.y + 36, RAY, 2);
       if (placementOk) arrow(ctx, block.x + 18, block.y + 10, block.x + 18, block.y - 28, RAY2, 2);
       if (live) {
@@ -1793,19 +1820,23 @@ function sceneRuler(items, lang) {
   const ruler = one(items, 'ruler');
   if (!ruler) return null;
   const obj = one(items, 'block');
-  // Object length = block width on the ruler; fall back to a demo stick when alone.
+  // Object length = block width; require block near the ruler for a live reading.
   const blockW = (EQUIPMENT.block?.w || 48);
-  const trueCm = obj ? blockW / PX_PER_CM : 5.42;
+  const nearRuler = !obj || (Math.abs(obj.y - ruler.y) < 40 && Math.abs(obj.x - ruler.x) < 120);
+  const trueCm = obj && nearRuler ? blockW / PX_PER_CM : (obj ? blockW / PX_PER_CM : 5.42);
   const out = rulerReading({ trueCm, division: 0.1 });
   return {
     kind: 'ruler',
     simId: 'ruler',
     title: { zh: '刻度尺', en: 'Ruler' },
     score: 2,
-    placementOk: true,
+    placementOk: !obj || nearRuler,
     readout: [
       ro('True', '真实长度', `${out.trueCm.toFixed(2)} cm`),
       ro('Reading', '读数', `${out.reading.toFixed(2)} cm`),
+      ...(obj && !nearRuler
+        ? [ro('Align', '对齐', L(lang, '把木块靠到刻度尺旁', 'set the block beside the ruler'))]
+        : [ro('Law', '定律', L(lang, '估读到分度值下一位', 'estimate one digit past the division'))]),
     ],
     draw(ctx, live) {
       if (!obj) {
@@ -1814,9 +1845,9 @@ function sceneRuler(items, lang) {
       }
       const x0 = obj.x - blockW / 2;
       const x1 = obj.x + blockW / 2;
-      dashLine(ctx, x0, ruler.y - 18, x1, ruler.y - 18, RAY, 1.5);
+      dashLine(ctx, x0, ruler.y - 18, x1, ruler.y - 18, nearRuler ? RAY : MUTED, 1.5);
       label(ctx, `${out.reading.toFixed(2)} cm`, (x0 + x1) / 2, ruler.y - 30, SEC, 11, 'center');
-      if (live) label(ctx, L(lang, '估读到分度值下一位', 'estimate one digit past division'), (x0 + x1) / 2, ruler.y - 44, MUTED, 10, 'center');
+      if (live && nearRuler) label(ctx, L(lang, '估读到分度值下一位', 'estimate one digit past division'), (x0 + x1) / 2, ruler.y - 44, MUTED, 10, 'center');
     },
   };
 }

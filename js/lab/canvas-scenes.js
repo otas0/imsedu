@@ -26,6 +26,8 @@ const RAY2 = '#1d4e89';
 const GHOST = '#5b8ec9';
 const PX_PER_CM = 6;
 const N_GLASS = 1.5;
+/** Candle flame tip offset above equipment seat (px). All tip-based rays share this. */
+const CANDLE_TIP = 20;
 
 function L(lang, zh, en) {
   return lang === 'en' ? en : zh;
@@ -294,8 +296,8 @@ function reflectOne(srcX, srcY, hx, hy, mx) {
   const nx = faceLeft ? -1 : 1;
   const approachX = faceLeft ? (mx - srcX) : (srcX - mx);
   const approachY = hy - srcY;
-  const thetaDeg = Math.abs(Math.atan2(approachY, Math.max(8, approachX)) * 180 / Math.PI);
-  const law = reflectionLaw({ theta: Math.min(80, thetaDeg) });
+  const thetaDeg = Math.abs(Math.atan2(approachY, Math.max(1e-6, approachX)) * 180 / Math.PI);
+  const law = reflectionLaw({ theta: thetaDeg }); // physics clamps 0–89°
   const rayLen = 120;
   const incLabX = hx - srcX;
   const incLabY = hy - srcY;
@@ -362,8 +364,8 @@ function sceneReflection(items, lang, probes) {
       const nx = faceLeft ? -1 : 1;
       const approachX = Math.abs(mx - ox);
       const approachY = hit.y - oy;
-      const thetaDeg = Math.abs(Math.atan2(approachY, Math.max(8, approachX)) * 180 / Math.PI);
-      const law = reflectionLaw({ theta: Math.min(80, thetaDeg) });
+      const thetaDeg = Math.abs(Math.atan2(approachY, Math.max(1e-6, approachX)) * 180 / Math.PI);
+      const law = reflectionLaw({ theta: thetaDeg });
       bundle.push({
         faceLeft,
         nx,
@@ -491,31 +493,26 @@ function sceneRefraction(items, lang, probes) {
   const hy = aimedRay
     ? Math.max(glass.y - 30, Math.min(glass.y + 30, aimedRay.hitY))
     : Math.max(glass.y - 30, Math.min(glass.y + 30, src.y));
-  // Incidence from the normal: for a directed ray use its aim vs ±x normal.
-  let theta1;
-  if (aimedRay) {
-    const { dx, dy } = rayDir(aimedRay.ang);
-    const toward = faceLeft ? 1 : -1; // inward normal from air into glass along +x if faceLeft
-    // Angle from surface normal (horizontal): |atan2(dy, |dx|)|.
-    theta1 = Math.min(80, Math.abs(Math.atan2(dy * toward, Math.max(0.05, Math.abs(dx))) * 180 / Math.PI));
-  } else {
-    const dx = enterX - src.x;
-    const dy = hy - src.y;
-    const approachX = Math.abs(dx);
-    theta1 = Math.min(80, Math.abs(Math.atan2(dy, Math.max(8, approachX)) * 180 / Math.PI));
-  }
+  // Incidence from the normal using the drawn chord (origin → enter face).
   const dx = enterX - src.x;
   const dy = hy - src.y;
+  let theta1;
+  if (aimedRay) {
+    const { dx: rdx, dy: rdy } = rayDir(aimedRay.ang);
+    theta1 = Math.abs(Math.atan2(rdy, Math.max(1e-6, Math.abs(rdx))) * 180 / Math.PI);
+  } else {
+    theta1 = Math.abs(Math.atan2(dy, Math.max(1e-6, Math.abs(dx))) * 180 / Math.PI);
+  }
   const into = snell({ theta: theta1, n1: 1, n2: N_GLASS });
-  let tir = false;
+  let tirEntry = !!(into.tir || into.theta2 == null);
+  let tirExit = false;
   let theta2 = into.theta2;
   let exit = null;
   let pathInside = null;
-  if (into.tir || theta2 == null) {
-    tir = true;
-  } else {
+  let bounceExit = null;
+  if (!tirEntry) {
     // Inside slab: ray continues with angle theta2 from normal.
-    const signY = Math.sign(dy) || 1;
+    const signY = Math.sign(dy) || (aimedRay ? Math.sign(Math.sin((aimedRay.ang * Math.PI) / 180)) : 1) || 1;
     const t2 = (theta2 * Math.PI) / 180;
     const across = (exitX - enterX);
     const runY = Math.tan(t2) * Math.abs(across) * signY;
@@ -523,7 +520,15 @@ function sceneRefraction(items, lang, probes) {
     pathInside = { x1: enterX, y1: hy, x2: exitX, y2: midY };
     const out = snell({ theta: theta2, n1: N_GLASS, n2: 1 });
     if (out.tir || out.theta2 == null) {
-      tir = true;
+      // Glass→air TIR at the exit face (not the entry face).
+      tirExit = true;
+      const bounce = reflectVertical(exitX - enterX, midY - hy);
+      const bl = Math.hypot(bounce.dx, bounce.dy) || 1;
+      bounceExit = {
+        x: exitX + (bounce.dx / bl) * 90,
+        y: midY + (bounce.dy / bl) * 90,
+        y0: midY,
+      };
     } else {
       const tOut = (out.theta2 * Math.PI) / 180;
       const outLen = 110;
@@ -532,6 +537,7 @@ function sceneRefraction(items, lang, probes) {
       exit = { x: outX, y: outY, theta: out.theta2, y0: midY };
     }
   }
+  const tir = tirEntry || tirExit;
 
   const aimReady = !!(light || probes?.aim);
   const score = light && isRaySource(light.kind) ? 5 : light?.kind === 'candle' ? 5 : 2;
@@ -568,12 +574,25 @@ function sceneRefraction(items, lang, probes) {
         ctx.fill();
         ctx.restore();
       }
-      if (tir) {
-        // Reflect inside at first face (show bounce).
+      if (tirEntry) {
+        // Air→glass never TIRs for n₂>n₁; keep a bounce only if Snell flags it.
         const bounce = reflectVertical(enterX - src.x, hy - src.y);
         const bl = Math.hypot(bounce.dx, bounce.dy) || 1;
         arrow(ctx, enterX, hy, enterX + (bounce.dx / bl) * 90, hy + (bounce.dy / bl) * 90, '#a33', 2.2);
         label(ctx, L(lang, '全反射', 'TIR'), enterX + 8, hy - 16, '#a33', 11);
+      } else if (tirExit && pathInside && bounceExit) {
+        ctx.save();
+        ctx.strokeStyle = '#2a6a4b';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(pathInside.x1, pathInside.y1);
+        ctx.lineTo(pathInside.x2, pathInside.y2);
+        ctx.stroke();
+        ctx.restore();
+        arrow(ctx, pathInside.x2, bounceExit.y0, bounceExit.x, bounceExit.y, '#a33', 2.2);
+        label(ctx, L(lang, '出射面全反射', 'TIR at exit'), exitX + 8, bounceExit.y0 - 16, '#a33', 11);
+        label(ctx, `θ₁=${theta1.toFixed(0)}°`, enterX - 28, hy - 18, RAY, 11, 'center');
+        label(ctx, `θ₂=${into.theta2.toFixed(0)}°`, (enterX + exitX) / 2, (hy + pathInside.y2) / 2 - 12, '#2a6a4b', 11, 'center');
       } else if (pathInside && exit) {
         ctx.save();
         ctx.strokeStyle = '#2a6a4b';
@@ -600,7 +619,9 @@ function sceneRefraction(items, lang, probes) {
         ? [
           ro('θ₁', '入射角 θ₁', `${theta1.toFixed(1)}°`),
           ro('n₂', '玻璃 n', String(N_GLASS)),
-          ro('Result', '结果', L(lang, '全反射（无折射出射）', 'Total internal reflection')),
+          ro('Result', '结果', tirExit
+            ? L(lang, '玻璃→空气全反射（出射面）', 'TIR at glass→air exit face')
+            : L(lang, '全反射（无折射出射）', 'Total internal reflection')),
         ]
         : [
           ro('θ₁ (air)', '空气中入射角 θ₁', `${theta1.toFixed(1)}°`),
@@ -626,9 +647,13 @@ function scenePlaneMirror(items, lang) {
   ));
   const dPx = Math.abs(obj.x - mirror.x);
   const dCm = Math.max(0.5, dPx / PX_PER_CM);
-  const phys = planeMirrorImage({ d: dCm, h: 8 });
+  const tipY = obj.y - CANDLE_TIP;
+  const hCm = Math.abs(tipY - mirror.y) / PX_PER_CM || 8;
+  const phys = planeMirrorImage({ d: dCm, h: hCm });
   const gx = 2 * mirror.x - obj.x;
-  const gy = obj.y;
+  // Mirror tip across the plane; candle seat follows tip + CANDLE_TIP.
+  const tipImgY = 2 * mirror.y - tipY;
+  const gy = tipImgY + CANDLE_TIP;
   const match = candles.find((c) => c.id !== obj.id);
   const matchOk = !match || Math.hypot(match.x - gx, match.y - gy) < 24;
   return {
@@ -639,16 +664,16 @@ function scenePlaneMirror(items, lang) {
     placementOk: true,
     ghost: { equip: 'candle', x: gx, y: gy, virtual: true },
     draw(ctx, live) {
-      dashLine(ctx, obj.x, obj.y, gx, gy, MUTED, 1);
+      dashLine(ctx, obj.x, tipY, gx, tipImgY, MUTED, 1);
       dashLine(ctx, mirror.x, mirror.y - 50, mirror.x, mirror.y + 50, INK, 1.5);
       if (live) {
-        // Two construction rays: horizontal to mirror + through tip.
-        arrow(ctx, obj.x, obj.y - 22, mirror.x, obj.y - 22, RAY, 1.8);
-        dashLine(ctx, mirror.x, obj.y - 22, gx, gy - 22, GHOST, 1.5);
+        // Tip construction: horizontal to mirror + undeviated through seat → tip image.
+        arrow(ctx, obj.x, tipY, mirror.x, tipY, RAY, 1.8);
+        dashLine(ctx, mirror.x, tipY, gx, tipImgY, GHOST, 1.5);
         arrow(ctx, obj.x, obj.y, mirror.x, mirror.y, RAY2, 1.6);
         dashLine(ctx, mirror.x, mirror.y, gx, gy, GHOST, 1.4);
         label(ctx, L(lang, '虚像', 'virtual image'), gx, gy + 40, GHOST, 11, 'center');
-        label(ctx, 'd′ = d', (obj.x + gx) / 2, Math.min(obj.y, gy) - 28, SEC, 11, 'center');
+        label(ctx, 'd′ = d', (obj.x + gx) / 2, Math.min(tipY, tipImgY) - 16, SEC, 11, 'center');
       }
       if (match) {
         const err = Math.hypot(match.x - gx, match.y - gy);
@@ -692,9 +717,10 @@ function sceneParallelFocus(items, lang) {
   const side = src.x <= lens.x ? 1 : -1;
   const focusX = lens.x + side * fPx;
   const AXIS_EPS = 14;
+  // Axial-parallel teaching: require near-zero aim (not ±12° while drawing horizontals).
   const aligned = Math.abs(lens.y - axisY) <= AXIS_EPS
     && Math.abs(src.y - axisY) <= AXIS_EPS + 8
-    && Math.abs(ang) <= 12;
+    && Math.abs(ang) <= 2;
   const placementOk = aligned;
   // Object at infinity → image at f (thinLens with large u).
   const image = thinLens({ u: 1e6, f, h: 1 });
@@ -852,11 +878,24 @@ function sceneConvexLens(items, lang) {
   const aligned = onAxis(lens) && onAxis(obj) && (!screen || onAxis(screen));
   const u = Math.max(2, Math.abs(obj.x - lens.x) / PX_PER_CM);
   const f = 12;
-  const image = thinLens({ u, f, h: 6 });
-  const screenPos = screen ? Math.abs(screen.x - lens.x) / PX_PER_CM : Math.abs(image.v) || u;
-  const screenInfo = lensScreen({ aperture: 3, screen: screenPos }, image);
-  const sharp = !!(screen && screenInfo.aligned && image.kind === 'real');
+  const fPx = f * PX_PER_CM;
+  const tipY = obj.y - CANDLE_TIP;
+  const hObj = tipY - axisY;
+  const hCm = hObj / PX_PER_CM;
+  const image = thinLens({ u, f, h: Math.abs(hCm) < 1e-6 ? 6 : Math.abs(hCm) });
+  // Signed screen distance in the same real-is-positive frame as image.v.
+  const side = Math.sign(lens.x - obj.x || 1);
+  const screenSigned = screen
+    ? side * (screen.x - lens.x) / PX_PER_CM
+    : (Number.isFinite(image.v) ? image.v : u);
+  const screenInfo = lensScreen({ aperture: 3, screen: screenSigned }, image);
+  const sharp = !!(screen && image.kind === 'real' && screenInfo.aligned && screenSigned > 0);
   const placementOk = aligned && (!screen || Number.isFinite(image.v));
+  const ix = Number.isFinite(image.v) ? lens.x + side * image.v * PX_PER_CM : lens.x;
+  const iy = axisY + (image.m || 0) * hObj;
+  const prop = obj.x <= lens.x ? 1 : -1;
+  const fObjX = lens.x - side * fPx; // object-side F
+  const fImgX = lens.x + side * fPx; // image-side F′
   const scene = {
     kind: 'convex-lens',
     simId: 'convex-lens',
@@ -878,71 +917,75 @@ function sceneConvexLens(items, lang) {
       const axisL = rail ? rail.x - 70 : Math.min(obj.x, lens.x) - 40;
       const axisR = rail ? rail.x + 70 : Math.max(obj.x, lens.x) + 80;
       dashLine(ctx, axisL, axisY, axisR, axisY, MUTED, 1);
-      dashLine(ctx, lens.x - f * PX_PER_CM, axisY - 8, lens.x - f * PX_PER_CM, axisY + 8, MUTED, 1);
-      dashLine(ctx, lens.x + f * PX_PER_CM, axisY - 8, lens.x + f * PX_PER_CM, axisY + 8, MUTED, 1);
-      label(ctx, 'F', lens.x - f * PX_PER_CM, axisY + 18, MUTED, 10, 'center');
-      label(ctx, 'F', lens.x + f * PX_PER_CM, axisY + 18, MUTED, 10, 'center');
+      dashLine(ctx, fObjX, axisY - 8, fObjX, axisY + 8, MUTED, 1);
+      dashLine(ctx, fImgX, axisY - 8, fImgX, axisY + 8, MUTED, 1);
+      label(ctx, 'F', fObjX, axisY + 18, MUTED, 10, 'center');
+      label(ctx, 'F′', fImgX, axisY + 18, MUTED, 10, 'center');
       if (!aligned) {
         label(ctx, L(lang, '拖到光轴高度后再看成像', 'align to axis, then image'), lens.x, axisY - 36, RAY, 11, 'center');
         return;
       }
-      if (Number.isFinite(image.v)) {
-        const side = Math.sign(lens.x - obj.x || 1);
-        const tipY = obj.y - 20;
-        const hObj = tipY - axisY;
-        const ix = lens.x + side * image.v * PX_PER_CM;
-        // Image tip from lateral magnification m = −v/u (screen y: above axis is smaller y).
-        const iy = axisY + (image.m || 0) * hObj;
+      if (!Number.isFinite(image.v)) return;
+      // Junior triad for the flame tip (one object point):
+      // (1) parallel → through F′  (2) through optical centre  (3) through F → parallel.
+      // (1) Parallel at tip height.
+      arrow(ctx, obj.x, tipY, lens.x, tipY, RAY, 1.6);
+      {
+        const { alphaOut } = thinLensRay({ h: hCm, alpha: 0, f, prop });
+        const end = advanceSlope(lens.x, tipY, alphaOut, prop, Math.max(80, Math.abs(ix - lens.x) + 40));
         if (image.kind === 'real') {
-          // Parallel ray → through F′ to the real image tip.
-          arrow(ctx, obj.x, tipY, lens.x, tipY, RAY, 1.6);
-          arrow(ctx, lens.x, tipY, ix, iy, RAY2, 1.6);
-          arrow(ctx, obj.x, obj.y, lens.x, lens.y, RAY, 1.3);
-          arrow(ctx, lens.x, lens.y, ix, iy, RAY2, 1.2);
+          arrow(ctx, lens.x, tipY, ix, iy, RAY2, 1.6); // passes through F′ by thin-lens identity
         } else {
-          // Virtual: outgoing diverges; dashed back to the erect virtual tip.
-          const prop = obj.x <= lens.x ? 1 : -1;
-          arrow(ctx, obj.x, tipY, lens.x, tipY, RAY, 1.6);
-          {
-            const hCm = hObj / PX_PER_CM;
-            const { alphaOut } = thinLensRay({ h: hCm, alpha: 0, f, prop });
-            const end = advanceSlope(lens.x, tipY, alphaOut, prop, 100);
-            arrow(ctx, lens.x, tipY, end.x, end.y, RAY2, 1.5);
-            dashLine(ctx, lens.x, tipY, lens.x - side * f * PX_PER_CM, axisY, GHOST, 1.1);
+          arrow(ctx, lens.x, tipY, end.x, end.y, RAY2, 1.5);
+          dashLine(ctx, lens.x, tipY, ix, iy, GHOST, 1.2); // back to virtual tip
+        }
+      }
+      // (2) Undeviated through optical centre (tip → centre → tip image).
+      arrow(ctx, obj.x, tipY, lens.x, axisY, RAY, 1.3);
+      if (image.kind === 'real') arrow(ctx, lens.x, axisY, ix, iy, RAY2, 1.2);
+      else dashLine(ctx, lens.x, axisY, ix, iy, GHOST, 1.2);
+      // (3) Through object-side F → emerges parallel (height = image tip).
+      {
+        const den = (fObjX - obj.x) || 1e-6;
+        const tLens = (lens.x - obj.x) / den;
+        const hitY = tipY + tLens * (axisY - tipY);
+        if (Math.abs(hitY - axisY) <= 36) {
+          arrow(ctx, obj.x, tipY, lens.x, hitY, RAY, 1.2);
+          if (image.kind === 'real') {
+            arrow(ctx, lens.x, hitY, ix, iy, RAY2, 1.2);
+          } else {
+            arrow(ctx, lens.x, hitY, lens.x + prop * 90, hitY, RAY2, 1.2);
+            dashLine(ctx, lens.x, hitY, ix, iy, GHOST, 1.1);
           }
-          arrow(ctx, obj.x, obj.y, lens.x, lens.y, RAY, 1.3);
-          dashLine(ctx, lens.x, lens.y, ix, iy, GHOST, 1.2);
         }
-        if (screen) {
-          label(
-            ctx,
-            sharp
-              ? L(lang, '光屏：清晰实像', 'screen: sharp')
-              : L(lang, `光屏：失焦 ~${screenInfo.blurCm?.toFixed?.(1) ?? '—'} cm`, `screen: defocus ~${screenInfo.blurCm?.toFixed?.(1) ?? '—'} cm`),
-            screen.x,
-            screen.y - 36,
-            sharp ? '#1e6b3a' : MUTED,
-            10,
-            'center',
-          );
-        }
-        if (live) {
-          label(ctx, `u=${u.toFixed(1)}`, (obj.x + lens.x) / 2, axisY + 28, MUTED, 10, 'center');
-          label(ctx, `v=${image.v.toFixed(1)}`, (lens.x + ix) / 2, axisY - 28, MUTED, 10, 'center');
-          label(ctx, '1/u + 1/v = 1/f', lens.x, axisY + 44, SEC, 11, 'center');
-        }
+      }
+      if (screen) {
+        label(
+          ctx,
+          sharp
+            ? L(lang, '光屏：清晰实像', 'screen: sharp')
+            : L(lang, `光屏：失焦 ~${screenInfo.blurCm?.toFixed?.(1) ?? '—'} cm`, `screen: defocus ~${screenInfo.blurCm?.toFixed?.(1) ?? '—'} cm`),
+          screen.x,
+          screen.y - 36,
+          sharp ? '#1e6b3a' : MUTED,
+          10,
+          'center',
+        );
+      }
+      if (live) {
+        label(ctx, `u=${u.toFixed(1)}`, (obj.x + lens.x) / 2, axisY + 28, MUTED, 10, 'center');
+        label(ctx, `v=${image.v.toFixed(1)}`, (lens.x + ix) / 2, axisY - 28, MUTED, 10, 'center');
+        label(ctx, '1/u + 1/v = 1/f', lens.x, axisY + 44, SEC, 11, 'center');
       }
     },
   };
   if (Number.isFinite(image.v)) {
-    const side = Math.sign(lens.x - obj.x || 1);
-    const axisYGhost = rail ? rail.y : lens.y;
-    const tipOff = (obj.y - 20) - axisYGhost;
+    // Erect: tip = seat − CANDLE_TIP. Inverted drawGhost flips about seat → tip = seat + CANDLE_TIP.
+    const ghostSeatY = image.orient === 'inverted' ? iy - CANDLE_TIP : iy + CANDLE_TIP;
     scene.ghost = {
       equip: 'candle',
-      x: lens.x + side * image.v * PX_PER_CM,
-      // Lateral mag maps tip offset; candle body seat follows tip − (−20).
-      y: axisYGhost + (image.m || 0) * tipOff + 20,
+      x: ix,
+      y: ghostSeatY,
       inverted: image.orient === 'inverted',
       virtual: image.kind === 'virtual',
     };
@@ -957,7 +1000,7 @@ function sceneConvexLens(items, lang) {
       )),
     );
     if (screen) {
-      scene.readout.push(ro('Screen', '光屏', screenInfo.aligned
+      scene.readout.push(ro('Screen', '光屏', sharp
         ? L(lang, '对准清晰实像', 'sharp real image')
         : L(lang, `失焦（模糊约 ${screenInfo.blurCm?.toFixed?.(1) ?? '—'} cm）`, `defocused (~${screenInfo.blurCm?.toFixed?.(1) ?? '—'} cm)`)));
     }
@@ -987,7 +1030,7 @@ function sceneParallelDiverge(items, lang) {
   const AXIS_EPS = 14;
   const aligned = Math.abs(lens.y - axisY) <= AXIS_EPS
     && Math.abs(src.y - axisY) <= AXIS_EPS + 8
-    && Math.abs(ang) <= 12;
+    && Math.abs(ang) <= 2;
   const image = thinLens({ u: 1e6, f: fCm, h: 1 });
   return {
     kind: 'vision',
@@ -1112,15 +1155,22 @@ function sceneConcaveLens(items, lang) {
   const aligned = onAxis(lens) && onAxis(obj);
   const u = Math.max(2, Math.abs(obj.x - lens.x) / PX_PER_CM);
   const f = -12;
-  const image = thinLens({ u, f, h: 6 });
+  const fPx = Math.abs(f) * PX_PER_CM;
+  const tipY = obj.y - CANDLE_TIP;
+  const hObj = tipY - axisY;
+  const hCm = hObj / PX_PER_CM;
+  const image = thinLens({ u, f, h: Math.abs(hCm) < 1e-6 ? 6 : Math.abs(hCm) });
   const side = Math.sign(lens.x - obj.x || 1); // +1 when object is to the left
+  const prop = obj.x <= lens.x ? 1 : -1;
   const gx = Number.isFinite(image.v)
     ? lens.x + side * image.v * PX_PER_CM
     : lens.x;
-  // Erect diminished virtual image: tip closer to the axis than the object tip.
-  const ghostY = Number.isFinite(image.m)
-    ? axisY - 20 * Math.abs(image.m)
-    : obj.y;
+  // Tip image from m = −v/u; candle seat follows tip + CANDLE_TIP.
+  const tipImgY = Number.isFinite(image.m) ? axisY + image.m * hObj : tipY;
+  const ghostY = tipImgY + CANDLE_TIP;
+  // Near-side (incident) F and far-side F′ marks.
+  const fNearX = lens.x - side * fPx;
+  const fFarX = lens.x + side * fPx;
   return {
     kind: 'vision',
     simId: 'vision',
@@ -1129,7 +1179,7 @@ function sceneConcaveLens(items, lang) {
     placementOk: aligned && image.kind === 'virtual',
     ghost: Number.isFinite(image.v)
       ? {
-        equip: obj.equip === 'pointSource' ? 'pointSource' : 'candle',
+        equip: 'candle',
         x: gx,
         y: ghostY,
         virtual: true,
@@ -1161,31 +1211,39 @@ function sceneConcaveLens(items, lang) {
     draw(ctx, live) {
       const axisL = rail ? rail.x - 70 : Math.min(obj.x, lens.x) - 40;
       const axisR = rail ? rail.x + 70 : Math.max(obj.x, lens.x) + 80;
-      const fPx = Math.abs(f) * PX_PER_CM;
       dashLine(ctx, axisL, axisY, axisR, axisY, MUTED, 1);
-      dashLine(ctx, lens.x - fPx, axisY - 8, lens.x - fPx, axisY + 8, MUTED, 1);
-      dashLine(ctx, lens.x + fPx, axisY - 8, lens.x + fPx, axisY + 8, MUTED, 1);
-      label(ctx, 'F', lens.x - fPx, axisY + 18, MUTED, 10, 'center');
-      label(ctx, 'F′', lens.x + fPx, axisY + 18, MUTED, 10, 'center');
+      dashLine(ctx, fNearX, axisY - 8, fNearX, axisY + 8, MUTED, 1);
+      dashLine(ctx, fFarX, axisY - 8, fFarX, axisY + 8, MUTED, 1);
+      label(ctx, 'F', fNearX, axisY + 18, MUTED, 10, 'center');
+      label(ctx, 'F′', fFarX, axisY + 18, MUTED, 10, 'center');
       if (!aligned) {
         label(ctx, L(lang, '拖到光轴高度后再看成像', 'align to axis, then image'), lens.x, axisY - 36, RAY, 11, 'center');
         return;
       }
       if (!Number.isFinite(image.v)) return;
-      const tip = obj.y - 18;
-      const prop = obj.x <= lens.x ? 1 : -1;
-      // (1) Parallel → diverges; backward through near-side F.
-      arrow(ctx, obj.x, tip, lens.x, tip, RAY, 1.6);
+      // (1) Parallel → diverges; backward through near-side F to tip image.
+      arrow(ctx, obj.x, tipY, lens.x, tipY, RAY, 1.6);
       {
-        const hCm = (tip - axisY) / PX_PER_CM;
         const { alphaOut } = thinLensRay({ h: hCm, alpha: 0, f, prop });
-        const end = advanceSlope(lens.x, tip, alphaOut, prop, 100);
-        arrow(ctx, lens.x, tip, end.x, end.y, RAY2, 1.5);
-        dashLine(ctx, lens.x, tip, lens.x - side * fPx, axisY, GHOST, 1.2);
+        const end = advanceSlope(lens.x, tipY, alphaOut, prop, 100);
+        arrow(ctx, lens.x, tipY, end.x, end.y, RAY2, 1.5);
+        dashLine(ctx, lens.x, tipY, fNearX, axisY, GHOST, 1.1);
+        dashLine(ctx, lens.x, tipY, gx, tipImgY, GHOST, 1.1);
       }
-      // (2) Through optical centre → undeviated (extend back to virtual image).
-      arrow(ctx, obj.x, obj.y, lens.x, lens.y, RAY, 1.3);
-      dashLine(ctx, lens.x, lens.y, gx, ghostY, GHOST, 1.2);
+      // (2) Through optical centre → undeviated (extend back to virtual tip).
+      arrow(ctx, obj.x, tipY, lens.x, axisY, RAY, 1.3);
+      dashLine(ctx, lens.x, axisY, gx, tipImgY, GHOST, 1.2);
+      // (3) Aimed at far-side F′ → emerges parallel; dash back to tip image.
+      {
+        const den = (fFarX - obj.x) || 1e-6;
+        const tLens = (lens.x - obj.x) / den;
+        const hitY = tipY + tLens * (axisY - tipY);
+        if (Math.abs(hitY - axisY) <= 36) {
+          arrow(ctx, obj.x, tipY, lens.x, hitY, RAY, 1.2);
+          arrow(ctx, lens.x, hitY, lens.x + prop * 90, hitY, RAY2, 1.2);
+          dashLine(ctx, lens.x, hitY, gx, tipImgY, GHOST, 1.1);
+        }
+      }
       if (live) {
         label(ctx, `u=${u.toFixed(1)}`, (obj.x + lens.x) / 2, axisY + 28, MUTED, 10, 'center');
         label(ctx, `v=${image.v.toFixed(1)}`, (lens.x + gx) / 2, axisY - 28, MUTED, 10, 'center');
@@ -1200,28 +1258,53 @@ function scenePinhole(items, lang) {
   const obj = one(items, 'candle');
   if (!hole || !obj) return null;
   const screen = one(items, 'screen');
+  const tipY = obj.y - CANDLE_TIP;
   const u = Math.max(1, Math.abs(obj.x - hole.x) / PX_PER_CM);
   const v = screen ? Math.max(1, Math.abs(screen.x - hole.x) / PX_PER_CM) : u;
-  const img = pinholeImage({ u, v, d: 0.4, H: 8 });
+  // Object height from flame tip to hole height (similar triangles).
+  const Hcm = Math.max(0.5, Math.abs(tipY - hole.y) / PX_PER_CM);
+  const img = pinholeImage({ u, v, d: 0.4, H: Hcm });
+  // Inverted: tip image on the opposite side of the hole from the object tip.
+  const tipOff = tipY - hole.y;
+  const screenTipY = hole.y - tipOff * (v / u);
+  const ghostY = screenTipY + CANDLE_TIP;
+  const onOppositeSide = !screen || Math.sign(screen.x - hole.x) !== Math.sign(obj.x - hole.x)
+    || Math.sign(screen.x - hole.x) === 0;
   return {
     kind: 'pinhole',
     simId: 'pinhole',
     title: { zh: '小孔成像', en: 'Pinhole imaging' },
     score: 6,
+    placementOk: !!(screen && onOppositeSide),
     ghost: screen
-      ? { equip: 'candle', x: screen.x, y: obj.y + 24, inverted: true, virtual: false }
+      ? { equip: 'candle', x: screen.x, y: ghostY, inverted: true, virtual: false }
       : null,
     readout: [
       ro('u', '物距', `${u.toFixed(1)} cm`),
       ro('v', '像距', `${v.toFixed(1)} cm`),
+      ro('H', '物高', `${Hcm.toFixed(1)} cm`),
+      ro('h', '像高 h=Hv/u', `${img.hImg.toFixed(1)} cm`),
       ro('|m|', '|m|≈v/u', (v / u).toFixed(2)),
       ro('Image', '像', L(lang, '倒立实像', 'inverted real')),
       ro('Spot', '光斑尺度', `${img.spot.toFixed(2)} cm`),
+      ...(screen && !onOppositeSide
+        ? [ro('Align', '对齐', L(lang, '光屏应在小孔另一侧', 'put the screen on the far side of the hole'))]
+        : []),
     ],
     draw(ctx, live) {
-      if (live && screen) {
-        arrow(ctx, obj.x, obj.y - 20, hole.x, hole.y, RAY, 1.5);
-        arrow(ctx, hole.x, hole.y, screen.x, screen.y + 20, RAY2, 1.5);
+      if (!screen) {
+        if (live) label(ctx, L(lang, '放置光屏看倒立实像', 'place a screen for the inverted image'), hole.x, hole.y - 36, MUTED, 11, 'center');
+        return;
+      }
+      // Tip → hole → inverted tip on screen (similar triangles).
+      arrow(ctx, obj.x, tipY, hole.x, hole.y, RAY, 1.5);
+      arrow(ctx, hole.x, hole.y, screen.x, screenTipY, RAY2, 1.5);
+      // Seat → hole → inverted seat (optional second construction).
+      dashLine(ctx, obj.x, obj.y, hole.x, hole.y, MUTED, 1);
+      dashLine(ctx, hole.x, hole.y, screen.x, ghostY, MUTED, 1);
+      if (live) {
+        label(ctx, 'h = H v / u', (hole.x + screen.x) / 2, Math.min(tipY, screenTipY) - 14, SEC, 11, 'center');
+        label(ctx, L(lang, '倒立实像', 'inverted real'), screen.x, screenTipY + 28, RAY2, 10, 'center');
       }
     },
   };

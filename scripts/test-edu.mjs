@@ -880,6 +880,41 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
   ];
   const candleConc = inferScene(free.items, 'zh');
   assert(candleConc?.placementOk && candleConc.ghost && candleConc.ghost.x < 340 && candleConc.ghost.x > 200, 'candle + concave virtual image between object and lens');
+  // Concave tip image uses m·h, not a hard-coded 20 px tip.
+  {
+    const tipY = 200 - 20;
+    const axisY = 200;
+    const u = Math.abs(340 - 200) / 6;
+    const img = thinLens({ u, f: -12, h: Math.abs(tipY - axisY) / 6 || 6 });
+    const tipImgY = axisY + img.m * (tipY - axisY);
+    near(candleConc.ghost.y, tipImgY + 20, 1.5, 'concave ghost seat follows tip × m');
+  }
+  // Screen on the object side must not read as sharp (signed screen distance).
+  free.items = [
+    { id: 'c', equip: 'candle', x: 200, y: 200 },
+    { id: 'l', equip: 'convexLens', x: 340, y: 200 },
+    { id: 'rail', equip: 'opticalRail', x: 340, y: 200 },
+    { id: 'scr', equip: 'screen', x: 260, y: 200 },
+  ];
+  const wrongSide = inferScene(free.items, 'zh');
+  assert(wrongSide?.kind === 'convex-lens', 'candle + lens + object-side screen still convex scene');
+  assert(wrongSide.readout.some((r) => /失焦|defocus/i.test(`${r.value}${r.zh}${r.en}`)), 'object-side screen is not sharp');
+  // Pinhole similar triangles: inverted tip on screen from h = H v / u.
+  free.items = [
+    { id: 'c', equip: 'candle', x: 180, y: 200 },
+    { id: 'h', equip: 'pinholeCard', x: 300, y: 200 },
+    { id: 'scr', equip: 'screen', x: 420, y: 200 },
+  ];
+  const pinSc = inferScene(free.items, 'zh');
+  assert(pinSc?.kind === 'pinhole' && pinSc.ghost?.inverted, 'pinhole builds inverted ghost');
+  {
+    const tipY = 200 - 20;
+    const u = Math.abs(300 - 180) / 6;
+    const v = Math.abs(420 - 300) / 6;
+    const tipOff = tipY - 200;
+    const screenTipY = 200 - tipOff * (v / u);
+    near(pinSc.ghost.y, screenTipY + 20, 1.5, 'pinhole ghost seat from similar triangles');
+  }
   assert(appJs.includes('canvasExpand') && appJs.includes('syncCanvasExpand'), 'app wires canvas fullscreen');
   assert(appJs.includes("canvasExpand: !canvasExpand") || appJs.includes('canvasExpand = !canvasExpand'), 'canvas expand toggles');
   assert(i18nRay.includes("canvasExpand: '画布全屏'") && i18nRay.includes("canvasExpand: 'Fullscreen canvas'"), 'canvas fullscreen i18n');

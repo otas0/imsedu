@@ -802,8 +802,8 @@ function syncProbes(state, scene) {
 
 function drawEmptyTips(ctx, w, h, lang) {
   const tips = [
-    { zh: '激光笔 / 平行光 / 点光源 → 反射与折射', en: 'Laser / parallel / point source → reflect & refract' },
-    { zh: '平行光源 + 凸透镜 → 会聚于焦点', en: 'Parallel rays + convex lens → focus at F' },
+    { zh: '激光 / 平行光 / 点光源 → 反射、折射与透镜', en: 'Laser / parallel / point → reflect, refract, lenses' },
+    { zh: '平行光 + 凸透镜会聚 · 凹透镜发散', en: 'Parallel + convex focuses · concave diverges' },
     { zh: '电源 + 灯泡 → 通路亮灯（可与光学并存）', en: 'Cell + lamp → lights (mix with optics)' },
   ];
   const x0 = TOOLBAR_W + 28;

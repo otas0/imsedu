@@ -158,6 +158,8 @@ let phase = DEFAULT_ROUTE.phase;
 let track = DEFAULT_ROUTE.track;
 /** Experiment teach panel spreads over the viewport while true. */
 let experimentExpand = false;
+/** Free-lab stage fills the viewport below the top bar while true. */
+let canvasExpand = false;
 /** Global free-lab canvas (`#/lab`); junior gear only. */
 let freeLabMode = false;
 let freeLabState = createFreeLabState();
@@ -240,10 +242,13 @@ function writeHash() {
     delete document.documentElement.dataset.placement;
     experimentExpand = false;
     syncExperimentExpand();
+    syncCanvasExpand();
     return;
   }
+  canvasExpand = false;
   delete document.documentElement.dataset.freeLab;
   delete document.documentElement.dataset.placement;
+  syncCanvasExpand();
   const leaf = track === 'experiment' ? 'experiment' : phase;
   const next = `#/${bookId}/${lessonId}/${leaf}`;
   if (location.hash !== next) history.replaceState(null, '', next);
@@ -266,6 +271,8 @@ function enterFreeLab() {
 
 function exitFreeLab() {
   freeLabMode = false;
+  canvasExpand = false;
+  syncCanvasExpand();
   stopCanvasLive(freeLabState);
   loadLesson(lessonId, track === 'experiment' ? 'experiment' : phase);
 }
@@ -282,6 +289,14 @@ function syncExperimentExpand() {
     syncTopBarHeight();
     document.documentElement.dataset.experimentExpand = '1';
   } else delete document.documentElement.dataset.experimentExpand;
+}
+
+function syncCanvasExpand() {
+  if (!freeLabMode) canvasExpand = false;
+  if (canvasExpand) {
+    syncTopBarHeight();
+    document.documentElement.dataset.canvasExpand = '1';
+  } else delete document.documentElement.dataset.canvasExpand;
 }
 
 const LOAD_TOAST_MS = 8000;
@@ -972,6 +987,17 @@ function renderTeach() {
       renderTeach();
     });
     body.appendChild(clearBtn);
+    const expandBtn = document.createElement('button');
+    expandBtn.type = 'button';
+    expandBtn.className = 'ghost canvas-expand';
+    expandBtn.setAttribute('aria-pressed', canvasExpand ? 'true' : 'false');
+    expandBtn.textContent = t(lang, canvasExpand ? 'canvasCollapse' : 'canvasExpand');
+    expandBtn.addEventListener('click', () => {
+      canvasExpand = !canvasExpand;
+      syncCanvasExpand();
+      requestAnimationFrame(() => { draw(); renderTeach(); });
+    });
+    body.appendChild(expandBtn);
     const exit = document.createElement('button');
     exit.type = 'button';
     exit.className = 'ghost';
@@ -1572,7 +1598,7 @@ document.getElementById('lang-en').addEventListener('click', () => { lang = 'en'
 document.getElementById('lang-zh').addEventListener('click', () => { lang = 'zh'; localStorage.setItem(LANG_KEY, lang); render(); });
 document.getElementById('search').addEventListener('input', (ev) => { query = ev.target.value; renderTree(); });
 window.addEventListener('resize', () => {
-  if (experimentExpand) syncTopBarHeight();
+  if (experimentExpand || canvasExpand) syncTopBarHeight();
   resize();
 });
 new ResizeObserver(() => resize()).observe(document.querySelector('.stage-wrap'));
@@ -1609,6 +1635,13 @@ window.addEventListener('keydown', (ev) => {
       return;
     }
     if (ev.key === 'Escape') {
+      if (canvasExpand) {
+        canvasExpand = false;
+        syncCanvasExpand();
+        draw();
+        renderTeach();
+        return;
+      }
       if (freeLabState.live) stopCanvasExperiment();
       else exitFreeLab();
       return;

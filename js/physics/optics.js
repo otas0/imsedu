@@ -77,7 +77,9 @@ export function snell(p) {
 
 export function thinLens(p) {
   const u = Math.max(p.u, 1e-6);
-  const f = Math.max(p.f, 1e-6);
+  // Signed focal length: f > 0 converging, f < 0 diverging (school real-is-positive).
+  const fRaw = Number(p.f);
+  const f = Number.isFinite(fRaw) && Math.abs(fRaw) >= 1e-8 ? fRaw : 1e-6;
   const h = p.h;
   const denom = 1 / f - 1 / u;
   if (Math.abs(denom) < 1e-8) {
@@ -95,6 +97,18 @@ export function thinLens(p) {
   if (absM > 1.02) size = 'magnified';
   else if (absM < 0.98) size = 'diminished';
   return { u, f, h, v, m, imageH: m * h, kind, orient, size };
+}
+
+/**
+ * Paraxial thin-lens ray: α′ = α − h/f (light left→right, f signed).
+ * h = height above the axis at the lens; α = slope ≈ tan θ (rad).
+ */
+export function thinLensRay(p) {
+  const fRaw = Number(p.f);
+  const f = Number.isFinite(fRaw) && Math.abs(fRaw) >= 1e-8 ? fRaw : 1e-6;
+  const h = Number(p.h) || 0;
+  const alpha = Number(p.alpha) || 0;
+  return { h, alpha, f, alphaOut: alpha - h / f };
 }
 
 /** Geometric blur of a real image when the screen is not at v. Aperture is the lens opening (cm). */

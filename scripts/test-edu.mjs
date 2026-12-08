@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { BOOKS, flatten, getBook } from '../js/curricula/index.js';
 import { SIMS, loadAllSims } from '../js/sims/registry.js';
 import {
-  thinLens, lensScreen, snell, pinholeImage, reflectionLaw, spectacle,
+  thinLens, thinLensRay, lensScreen, snell, pinholeImage, reflectionLaw, spectacle,
   hooke, twoForce, friction, inertiaCart, weight,
   solidPressure, hydrostatics, torricelli, bernoulliPipe,
   buoyancyOrigin, densityLab, floatState, archimedes, weighingBuoyancy,
@@ -45,6 +45,12 @@ assert(screen.aligned && screen.catchesImage, 'screen on v is sharp');
 const inside = thinLens({ u: 8, f: 10, h: 4 });
 assert(inside.kind === 'virtual' && inside.orient === 'erect' && inside.v < 0, 'inside focus');
 assert(lensScreen({ aperture: 2, screen: 20 }, inside).catchesImage === false, 'no real image inside f');
+const diverge = thinLens({ u: 24, f: -12, h: 6 });
+near(diverge.v, -8, 1e-9, 'diverging lens v');
+assert(diverge.kind === 'virtual' && diverge.orient === 'erect' && diverge.size === 'diminished', 'diverging image nature');
+assert(diverge.m > 0 && diverge.m < 1, 'diverging m erect diminished');
+near(thinLensRay({ h: 2, alpha: 0, f: 12 }).alphaOut, -2 / 12, 1e-9, 'convex bends toward axis');
+near(thinLensRay({ h: 2, alpha: 0, f: -12 }).alphaOut, 2 / 12, 1e-9, 'concave bends away from axis');
 
 const ray = snell({ theta: 30, n1: 1, n2: 1.5 });
 near(ray.theta2, (Math.asin(0.5 / 1.5) * 180) / Math.PI, 1e-9, 'snell');
@@ -818,6 +824,38 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
   assert(appJs.includes('setSelectedAngle') && appJs.includes('rotateSelected'), 'app wires ray angle controls');
   const i18nRay = readFileSync(new URL('../js/i18n.js', import.meta.url), 'utf8');
   assert(i18nRay.includes('canvasAngle') && i18nRay.includes("canvasAngle: '角度 °'"), 'ray angle i18n');
+  // Concave + electric / ray sources (must not stay blank or use converging math).
+  free.items = [
+    { id: 'par', equip: 'parallelSource', x: 200, y: 200, props: { angle: 0 } },
+    { id: 'cc', equip: 'concaveLens', x: 340, y: 200 },
+  ];
+  const parDiv = inferScene(free.items, 'zh');
+  assert(parDiv?.kind === 'vision' && /发散|diverge/i.test(`${parDiv.title?.zh}${parDiv.title?.en}`), 'parallel + concave → diverge scene');
+  assert(parDiv.placementOk && parDiv.readout.some((r) => /−12|-12/.test(String(r.value))), 'concave parallel uses f < 0');
+  free.items = [
+    { id: 'pt', equip: 'pointSource', x: 200, y: 200, props: { angle: 0 } },
+    { id: 'cc2', equip: 'concaveLens', x: 340, y: 200 },
+  ];
+  const ptConc = inferScene(free.items, 'zh');
+  assert(ptConc?.kind === 'vision' && ptConc.ghost?.virtual, 'point + concave → virtual image');
+  assert(ptConc.readout.some((r) => Number(String(r.value).replace(' cm', '')) < 0 && /v|像距/.test(`${r.en}${r.zh}`)), 'concave image distance is negative');
+  free.items = [
+    { id: 'las', equip: 'laserPen', x: 200, y: 190, props: { angle: 5 } },
+    { id: 'cc3', equip: 'concaveLens', x: 340, y: 200 },
+  ];
+  const lasConc = inferScene(free.items, 'zh');
+  assert(lasConc?.kind === 'vision' && /α′|alpha/i.test(JSON.stringify(lasConc.readout)), 'laser + concave uses α′ = α − h/f');
+  free.items = [
+    { id: 'c', equip: 'candle', x: 200, y: 200 },
+    { id: 'cc4', equip: 'concaveLens', x: 340, y: 200 },
+  ];
+  const candleConc = inferScene(free.items, 'zh');
+  assert(candleConc?.placementOk && candleConc.ghost && candleConc.ghost.x < 340 && candleConc.ghost.x > 200, 'candle + concave virtual image between object and lens');
+  assert(appJs.includes('canvasExpand') && appJs.includes('syncCanvasExpand'), 'app wires canvas fullscreen');
+  assert(appJs.includes("canvasExpand: !canvasExpand") || appJs.includes('canvasExpand = !canvasExpand'), 'canvas expand toggles');
+  assert(i18nRay.includes("canvasExpand: '画布全屏'") && i18nRay.includes("canvasExpand: 'Fullscreen canvas'"), 'canvas fullscreen i18n');
+  const eduCssRay = readFileSync(new URL('../css/edu.css', import.meta.url), 'utf8');
+  assert(eduCssRay.includes('data-canvas-expand') && eduCssRay.includes('.stage-wrap'), 'CSS has canvas fullscreen stage fill');
 }
 assert(appJs.includes("parts[0] === 'lab'") && appJs.includes('enterFreeLab'), 'app wires #/lab free canvas');
 assert(!appJs.includes('enterPlacement') && !appJs.includes('inPlacementMode') && !appJs.includes('drawGuidedBench'), 'placement mode removed from app');

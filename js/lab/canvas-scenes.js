@@ -4,7 +4,7 @@
  */
 
 import {
-  reflectionLaw, snell, planeMirrorImage, thinLens, lensScreen, pinholeImage,
+  reflectionLaw, snell, planeMirrorImage, thinLens, thinLensRay, lensScreen, pinholeImage,
 } from '../physics/optics.js?v=__BUILD__';
 import { lever, pulley } from '../physics/machines.js?v=__BUILD__';
 import { hooke, friction as frictionLaw } from '../physics/mech.js?v=__BUILD__';
@@ -97,7 +97,10 @@ export const CANVAS_RECIPES = [
   { simId: 'convex-lens', title: { zh: '凸透镜成像', en: 'Convex-lens imaging' }, need: { candle: 1, convexLens: 1 }, score: 7 },
   { simId: 'convex-lens', title: { zh: '平行光会聚', en: 'Parallel focus' }, need: { parallelSource: 1, convexLens: 1 }, score: 7 },
   { simId: 'convex-lens', title: { zh: '点光源成像', en: 'Point-source imaging' }, need: { pointSource: 1, convexLens: 1 }, score: 6 },
-  { simId: 'vision', title: { zh: '近视与远视', en: 'Vision' }, need: { candle: 1, concaveLens: 1 }, score: 6 },
+  { simId: 'vision', title: { zh: '平行光发散', en: 'Parallel diverge' }, need: { parallelSource: 1, concaveLens: 1 }, score: 7 },
+  { simId: 'vision', title: { zh: '凹透镜成像', en: 'Concave-lens imaging' }, need: { candle: 1, concaveLens: 1 }, score: 6 },
+  { simId: 'vision', title: { zh: '点光源凹透镜', en: 'Point + concave' }, need: { pointSource: 1, concaveLens: 1 }, score: 6 },
+  { simId: 'vision', title: { zh: '激光 + 凹透镜', en: 'Laser + concave' }, need: { laserPen: 1, concaveLens: 1 }, score: 5 },
   { simId: 'pinhole', title: { zh: '小孔成像', en: 'Pinhole imaging' }, need: { candle: 1, pinholeCard: 1 }, score: 6 },
   { simId: 'plane-mirror', title: { zh: '平面镜成像', en: 'Plane-mirror imaging' }, need: { candle: 1, planeMirror: 1 }, score: 6 },
   { simId: 'plane-mirror', title: { zh: '平面镜成像', en: 'Plane-mirror imaging' }, need: { candle: 2, glassPlate: 1 }, score: 7 },
@@ -795,34 +798,230 @@ function sceneConvexLens(items, lang) {
   return scene;
 }
 
-function sceneConcaveLens(items, lang) {
+/**
+ * Parallel rays through a concave lens → diverge as if from the near-side focus F.
+ * (u → ∞ ⇒ v = f < 0; virtual focus on the incident side.)
+ */
+function sceneParallelDiverge(items, lang) {
   const lens = one(items, 'concaveLens');
-  const obj = one(items, 'candle');
-  if (!lens || !obj) return null;
-  const u = Math.max(2, Math.abs(obj.x - lens.x) / PX_PER_CM);
-  // Diverging lens: school real-is-positive with f < 0 → 1/v = 1/f − 1/u.
-  const f = -12;
-  const denom = 1 / f - 1 / u;
-  const v = 1 / denom;
-  const m = -v / u;
-  const gx = lens.x - Math.sign(lens.x - obj.x || 1) * Math.abs(v) * PX_PER_CM;
+  const src = one(items, 'parallelSource');
+  if (!lens || !src) return null;
+  if (one(items, 'candle') || one(items, 'pointSource')) return null;
+  const rail = one(items, 'opticalRail');
+  const axisY = rail ? rail.y : lens.y;
+  const fCm = -12;
+  const fPx = Math.abs(fCm) * PX_PER_CM;
+  const ang = Number(src.props?.angle) || 0;
+  const fromLeft = src.x <= lens.x;
+  // Virtual focus F on the incident side.
+  const focusX = lens.x + (fromLeft ? -1 : 1) * fPx;
+  const AXIS_EPS = 14;
+  const aligned = Math.abs(lens.y - axisY) <= AXIS_EPS
+    && Math.abs(src.y - axisY) <= AXIS_EPS + 8
+    && Math.abs(ang) <= 12;
+  const image = thinLens({ u: 1e6, f: fCm, h: 1 });
   return {
     kind: 'vision',
     simId: 'vision',
-    title: { zh: '凹透镜（发散）', en: 'Concave lens' },
-    score: 6,
-    ghost: { equip: 'candle', x: gx, y: obj.y, virtual: true },
+    title: { zh: '平行光发散', en: 'Parallel rays → diverge' },
+    score: 7,
+    placementOk: aligned,
     readout: [
-      ro('u', '物距 u', `${u.toFixed(1)} cm`),
-      ro('f', '焦距 f', `${f} cm`),
-      ro('v', '像距 v', `${v.toFixed(1)} cm`),
-      ro('Image', '像', L(lang, '虚像 · 正立 · 缩小', 'virtual, erect, diminished')),
-      ro('m', '放大率 m', m.toFixed(2)),
+      ro('u', '物距 u', '∞'),
+      ro('f', '焦距 f', `${fCm} cm`),
+      ro('v', '像距 v', `${fCm} cm`),
+      ro('Law', '定律', L(lang, '平行于主轴的光线经凹透镜后发散，反向延长线过焦点', 'axial parallel rays diverge; extensions through F')),
+      ro('Align', '对齐', aligned
+        ? L(lang, '平行光已对准光轴', 'bundle on optical axis')
+        : L(lang, '把平行光源对准光轴（角度≈0°）', 'aim parallel source along the axis (angle ≈ 0°)')),
+    ],
+    image,
+    draw(ctx, live) {
+      const axisL = rail ? rail.x - 70 : Math.min(src.x, lens.x) - 40;
+      const axisR = rail ? rail.x + 70 : Math.max(src.x, lens.x) + 80;
+      dashLine(ctx, axisL, axisY, axisR, axisY, MUTED, 1);
+      dashLine(ctx, lens.x - fPx, axisY - 8, lens.x - fPx, axisY + 8, MUTED, 1);
+      dashLine(ctx, lens.x + fPx, axisY - 8, lens.x + fPx, axisY + 8, MUTED, 1);
+      label(ctx, 'F', lens.x - fPx, axisY + 18, MUTED, 10, 'center');
+      label(ctx, 'F′', lens.x + fPx, axisY + 18, MUTED, 10, 'center');
+      if (!aligned) {
+        label(ctx, L(lang, '对准光轴后再看发散', 'align to axis, then diverge'), lens.x, axisY - 36, RAY, 11, 'center');
+        return;
+      }
+      const side = fromLeft ? 1 : -1;
+      const offs = [-14, 0, 14];
+      for (const off of offs) {
+        const y0 = axisY + off;
+        arrow(ctx, src.x + 18 * side, y0, lens.x, y0, RAY, off === 0 ? 2.2 : 1.5);
+        // Outgoing diverges; α′ = −h/f with f < 0 ⇒ away from axis.
+        const hCm = off / PX_PER_CM;
+        const { alphaOut } = thinLensRay({ h: hCm, alpha: 0, f: fCm });
+        const outLen = 110;
+        const x2 = lens.x + side * outLen;
+        const y2 = y0 + alphaOut * outLen * side;
+        arrow(ctx, lens.x, y0, x2, y2, RAY2, off === 0 ? 2.2 : 1.5);
+        // Backward extension through F.
+        if (off !== 0) dashLine(ctx, lens.x, y0, focusX, axisY, GHOST, 1.1);
+      }
+      ctx.save();
+      ctx.fillStyle = SEC;
+      ctx.beginPath();
+      ctx.arc(focusX, axisY, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      label(ctx, L(lang, '虚焦点', 'virtual focus'), focusX, axisY - 14, SEC, 10, 'center');
+      if (live) {
+        label(ctx, 'u→∞ ⇒ v=f (<0)', lens.x, axisY + 44, SEC, 11, 'center');
+        label(ctx, '1/u + 1/v = 1/f', lens.x, axisY + 58, MUTED, 10, 'center');
+      }
+    },
+  };
+}
+
+/** Single laser through a thin lens (convex or concave) via α′ = α − h/f. */
+function sceneLaserLens(items, lang, kind) {
+  const lens = one(items, kind === 'concave' ? 'concaveLens' : 'convexLens');
+  const laser = one(items, 'laserPen');
+  if (!lens || !laser) return null;
+  // Prefer object/parallel scenes when those sources are also present.
+  if (one(items, 'candle') || one(items, 'pointSource') || one(items, 'parallelSource')) return null;
+  const rail = one(items, 'opticalRail');
+  const axisY = rail ? rail.y : lens.y;
+  const fCm = kind === 'concave' ? -12 : 12;
+  const fPx = Math.abs(fCm) * PX_PER_CM;
+  const ang = Number(laser.props?.angle) || 0;
+  const { dx, dy } = rayDir(ang);
+  if (Math.abs(dx) < 1e-6) return null;
+  const t = (lens.x - laser.x) / dx;
+  if (t <= 0) return null;
+  const hitY = laser.y + dy * t;
+  const hPx = hitY - axisY;
+  const hCm = hPx / PX_PER_CM;
+  const alphaIn = dy / dx; // slope
+  const { alphaOut } = thinLensRay({ h: hCm, alpha: alphaIn, f: fCm });
+  const outLen = 130;
+  const side = Math.sign(dx) || 1;
+  const x2 = lens.x + side * outLen;
+  const y2 = hitY + alphaOut * outLen * side;
+  const onLens = Math.abs(hPx) <= 32;
+  const aligned = Math.abs(laser.y - axisY) <= 40;
+  return {
+    kind: kind === 'concave' ? 'vision' : 'convex-lens',
+    simId: kind === 'concave' ? 'vision' : 'convex-lens',
+    title: kind === 'concave'
+      ? { zh: '激光 + 凹透镜', en: 'Laser + concave lens' }
+      : { zh: '激光 + 凸透镜', en: 'Laser + convex lens' },
+    score: 5,
+    placementOk: onLens && aligned,
+    readout: [
+      ro('f', '焦距 f', `${fCm} cm`),
+      ro('h', '入射高度 h', `${hCm.toFixed(1)} cm`),
+      ro('α', '入射斜率 α', alphaIn.toFixed(3)),
+      ro('α′', '出射斜率 α′', alphaOut.toFixed(3)),
+      ro('Law', '定律', L(lang, '薄透镜：α′ = α − h/f', 'thin lens: α′ = α − h/f')),
+      ...(onLens ? [] : [ro('Hit', '入射', L(lang, '光束未打在镜片上', 'beam misses the lens'))]),
     ],
     draw(ctx, live) {
+      dashLine(ctx, Math.min(laser.x, lens.x) - 30, axisY, Math.max(laser.x, lens.x) + 80, axisY, MUTED, 1);
+      dashLine(ctx, lens.x - fPx, axisY - 8, lens.x - fPx, axisY + 8, MUTED, 1);
+      dashLine(ctx, lens.x + fPx, axisY - 8, lens.x + fPx, axisY + 8, MUTED, 1);
+      label(ctx, 'F', lens.x - fPx, axisY + 18, MUTED, 10, 'center');
+      label(ctx, 'F′', lens.x + fPx, axisY + 18, MUTED, 10, 'center');
+      arrow(ctx, laser.x, laser.y, lens.x, hitY, RAY, 2.2);
+      if (onLens) arrow(ctx, lens.x, hitY, x2, y2, RAY2, 2.2);
+      if (live) label(ctx, 'α′ = α − h/f', lens.x, axisY + 44, SEC, 11, 'center');
+    },
+  };
+}
+
+function sceneConcaveLens(items, lang) {
+  const lens = one(items, 'concaveLens');
+  const obj = one(items, 'candle') || one(items, 'pointSource');
+  if (!lens || !obj) return null;
+  const rail = one(items, 'opticalRail');
+  const axisY = rail ? rail.y : lens.y;
+  const AXIS_EPS = 14;
+  const onAxis = (it) => Math.abs(it.y - axisY) <= AXIS_EPS;
+  const aligned = onAxis(lens) && onAxis(obj);
+  const u = Math.max(2, Math.abs(obj.x - lens.x) / PX_PER_CM);
+  const f = -12;
+  const image = thinLens({ u, f, h: 6 });
+  const side = Math.sign(lens.x - obj.x || 1); // +1 when object is to the left
+  const gx = Number.isFinite(image.v)
+    ? lens.x + side * image.v * PX_PER_CM
+    : lens.x;
+  // Erect diminished virtual image: tip closer to the axis than the object tip.
+  const ghostY = Number.isFinite(image.m)
+    ? axisY - 20 * Math.abs(image.m)
+    : obj.y;
+  return {
+    kind: 'vision',
+    simId: 'vision',
+    title: { zh: '凹透镜成像', en: 'Concave-lens imaging' },
+    score: 6,
+    placementOk: aligned && image.kind === 'virtual',
+    ghost: Number.isFinite(image.v)
+      ? {
+        equip: obj.equip === 'pointSource' ? 'pointSource' : 'candle',
+        x: gx,
+        y: ghostY,
+        virtual: true,
+        inverted: image.orient === 'inverted',
+      }
+      : null,
+    readout: [
+      ro('Object', '物', EQUIPMENT[obj.equip]?.label(lang) || obj.equip),
+      ro('u', '物距 u', `${u.toFixed(1)} cm`),
+      ro('f', '焦距 f', `${f} cm`),
+      ...(rail ? [ro('Rail', '光具座', aligned
+        ? L(lang, '已对齐光轴', 'on optical axis')
+        : L(lang, '离轴（拖到光具座高度）', 'off-axis — drag to rail height'))] : [
+        ro('Align', '对齐', aligned
+          ? L(lang, '物镜共轴', 'object & lens co-axial')
+          : L(lang, '请水平对齐物与透镜', 'align object and lens horizontally'))]),
+      ...(Number.isFinite(image.v)
+        ? [
+          ro('v', '像距 v', `${image.v.toFixed(1)} cm`),
+          ro('m', '放大率 m', image.m.toFixed(2)),
+          ro('Image', '像', L(
+            lang,
+            `${image.kind === 'real' ? '实像' : '虚像'} · ${image.orient === 'inverted' ? '倒立' : '正立'} · ${image.size === 'magnified' ? '放大' : image.size === 'diminished' ? '缩小' : '等大'}`,
+            `${image.kind}, ${image.orient}, ${image.size}`,
+          )),
+        ]
+        : [ro('v', '像距 v', '∞')]),
+    ],
+    draw(ctx, live) {
+      const axisL = rail ? rail.x - 70 : Math.min(obj.x, lens.x) - 40;
+      const axisR = rail ? rail.x + 70 : Math.max(obj.x, lens.x) + 80;
+      const fPx = Math.abs(f) * PX_PER_CM;
+      dashLine(ctx, axisL, axisY, axisR, axisY, MUTED, 1);
+      dashLine(ctx, lens.x - fPx, axisY - 8, lens.x - fPx, axisY + 8, MUTED, 1);
+      dashLine(ctx, lens.x + fPx, axisY - 8, lens.x + fPx, axisY + 8, MUTED, 1);
+      label(ctx, 'F', lens.x - fPx, axisY + 18, MUTED, 10, 'center');
+      label(ctx, 'F′', lens.x + fPx, axisY + 18, MUTED, 10, 'center');
+      if (!aligned) {
+        label(ctx, L(lang, '拖到光轴高度后再看成像', 'align to axis, then image'), lens.x, axisY - 36, RAY, 11, 'center');
+        return;
+      }
+      if (!Number.isFinite(image.v)) return;
+      const tip = obj.y - 18;
+      // (1) Parallel → diverges; backward through near-side F.
+      arrow(ctx, obj.x, tip, lens.x, tip, RAY, 1.6);
+      {
+        const hCm = (tip - axisY) / PX_PER_CM;
+        const { alphaOut } = thinLensRay({ h: hCm, alpha: 0, f });
+        const outLen = 100;
+        arrow(ctx, lens.x, tip, lens.x + side * outLen, tip + alphaOut * outLen * side, RAY2, 1.5);
+        dashLine(ctx, lens.x, tip, lens.x - side * fPx, axisY, GHOST, 1.2);
+      }
+      // (2) Through optical centre → undeviated (extend back to virtual image).
+      arrow(ctx, obj.x, obj.y, lens.x, lens.y, RAY, 1.3);
+      dashLine(ctx, lens.x, lens.y, gx, ghostY, GHOST, 1.2);
       if (live) {
-        arrow(ctx, obj.x, obj.y - 18, lens.x, obj.y - 18, RAY, 1.6);
-        dashLine(ctx, lens.x, obj.y - 18, gx, obj.y - 18, GHOST, 1.5);
+        label(ctx, `u=${u.toFixed(1)}`, (obj.x + lens.x) / 2, axisY + 28, MUTED, 10, 'center');
+        label(ctx, `v=${image.v.toFixed(1)}`, (lens.x + gx) / 2, axisY - 28, MUTED, 10, 'center');
+        label(ctx, '1/u + 1/v = 1/f', lens.x, axisY + 44, SEC, 11, 'center');
       }
     },
   };
@@ -1675,7 +1874,11 @@ function claimIds(kind, items) {
     }
     case 'vision': {
       const lens = one(items, 'concaveLens');
-      return ids(lens, near(lens, many(items, 'candle'), 220)[0]);
+      const src = near(lens, many(items, 'candle'), 220)[0]
+        || near(lens, many(items, 'pointSource'), 220)[0]
+        || near(lens, many(items, 'parallelSource'), 220)[0]
+        || near(lens, many(items, 'laserPen'), 220)[0];
+      return ids(lens, src, near(lens, many(items, 'opticalRail'), 120)[0]);
     }
     case 'circuit': {
       const cell = one(items, 'cell');
@@ -1811,13 +2014,24 @@ function inferOneScene(items, lang, probes) {
   if (plane && candles.length === 0 && !hasRay) return sceneReflection(items, lang, probes);
   if (glass && candles.length === 0 && !hasRay) return sceneRefraction(items, lang, probes);
 
-  if (one(items, 'convexLens') && one(items, 'parallelSource') && !candles.length) {
+  if (one(items, 'convexLens') && one(items, 'parallelSource') && !candles.length && !one(items, 'pointSource')) {
     return sceneParallelFocus(items, lang);
+  }
+  if (one(items, 'concaveLens') && one(items, 'parallelSource') && !candles.length && !one(items, 'pointSource')) {
+    return sceneParallelDiverge(items, lang);
   }
   if (one(items, 'convexLens') && (candles.length || one(items, 'pointSource'))) {
     return sceneConvexLens(items, lang);
   }
-  if (one(items, 'concaveLens') && candles.length) return sceneConcaveLens(items, lang);
+  if (one(items, 'concaveLens') && (candles.length || one(items, 'pointSource'))) {
+    return sceneConcaveLens(items, lang);
+  }
+  if (one(items, 'concaveLens') && one(items, 'laserPen')) {
+    return sceneLaserLens(items, lang, 'concave');
+  }
+  if (one(items, 'convexLens') && one(items, 'laserPen')) {
+    return sceneLaserLens(items, lang, 'convex');
+  }
   if (one(items, 'pinholeCard') && candles.length) return scenePinhole(items, lang);
 
   const chain = [

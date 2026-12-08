@@ -366,6 +366,89 @@ html[data-experiment-expand="1"] .teach .tracks {
   border-bottom: 1px solid var(--line);
   margin-bottom: 12px;
 }
+/* Canvas fullscreen: stage fills below the top bar; teach docks as a side strip. */
+html[data-canvas-expand="1"] .top {
+  z-index: 50;
+}
+html[data-canvas-expand="1"] .layout aside {
+  display: none;
+}
+html[data-canvas-expand="1"] .layout {
+  display: block;
+  padding: 0;
+  min-height: 0;
+}
+html[data-canvas-expand="1"] .layout main {
+  position: fixed;
+  top: var(--edu-top-h, 56px);
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: var(--panel);
+}
+html[data-canvas-expand="1"] .stage-wrap {
+  flex: 1;
+  min-height: 0;
+  border-radius: 0;
+  border: 0;
+  padding: 0;
+}
+html[data-canvas-expand="1"] .stage-wrap canvas {
+  width: 100% !important;
+  height: 100% !important;
+  display: block;
+}
+html[data-canvas-expand="1"] .readouts {
+  border-radius: 0;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
+  max-height: 28vh;
+  overflow: auto;
+}
+html[data-canvas-expand="1"] .teach {
+  position: fixed;
+  top: var(--edu-top-h, 56px);
+  right: 0;
+  bottom: 0;
+  width: min(300px, 36vw);
+  z-index: 45;
+  max-height: none;
+  border-radius: 0;
+  border-top: 0;
+  border-right: 0;
+  border-bottom: 0;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  background: var(--panel);
+  box-shadow: -8px 0 24px rgba(28, 28, 28, 0.08);
+}
+html[data-canvas-expand="1"] .teach .canvas-expand[aria-pressed="true"] {
+  background: var(--dark);
+  color: white;
+  border-color: var(--dark);
+}
+@media (max-width: 720px) {
+  html[data-canvas-expand="1"] .teach {
+    width: 100%;
+    top: auto;
+    height: min(42vh, 320px);
+    box-shadow: 0 -8px 24px rgba(28, 28, 28, 0.1);
+  }
+  html[data-canvas-expand="1"] .layout main {
+    bottom: min(42vh, 320px);
+  }
+  html[data-canvas-expand="1"] .readouts {
+    max-height: 22vh;
+  }
+}
 .phases { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 .intro { line-height: 1.5; margin-top: 0; }
 .procedure { margin: 0.75rem 0 1rem; }

@@ -1049,19 +1049,6 @@ export function drawFreeLab(ctx, w, h, state, lang) {
   }
   ctx.restore();
 
-  // Bench table (matches BENCH paper tone).
-  ctx.fillStyle = BENCH;
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 1.4;
-  ctx.beginPath();
-  ctx.moveTo(TOOLBAR_W + 20, h * 0.82);
-  ctx.lineTo(w - 20, h * 0.82);
-  ctx.lineTo(w - 36, h - 24);
-  ctx.lineTo(TOOLBAR_W + 36, h - 24);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-
   state.scene = inferScene(state.items, lang, state.probes);
   syncProbes(state, state.scene);
   // Re-infer once aim was seeded so probes stick for hit-testing.

@@ -9,9 +9,10 @@ import {
 import { lever, pulley } from '../physics/machines.js?v=__BUILD__';
 import { hooke, friction as frictionLaw } from '../physics/mech.js?v=__BUILD__';
 import {
-  densityLab, solidPressure, hydrostatics, archimedes, floatState, weighingBuoyancy,
+  densityLab, solidPressure, hydrostatics, archimedes, floatState, weighingBuoyancy, torricelli,
 } from '../physics/fluids.js?v=__BUILD__';
 import { barMagnet } from '../physics/em.js?v=__BUILD__';
+import { melting as meltingLaw, boiling as boilingLaw } from '../physics/motion.js?v=__BUILD__';
 import {
   rulerReading, stopwatchReading, balanceReading, thermometerReading,
 } from '../physics/measure.js?v=__BUILD__';
@@ -157,9 +158,8 @@ export const CANVAS_RECIPES = [
   { simId: 'stopwatch', title: { zh: '秒表', en: 'Stopwatch' }, need: { stopwatch: 1 }, score: 2 },
   { simId: 'thermometer', title: { zh: '温度计', en: 'Thermometer' }, need: { thermometer: 1 }, score: 2 },
   { simId: 'melting', title: { zh: '熔化', en: 'Melting' }, need: { beaker: 1, thermometer: 1 }, score: 3 },
-  { simId: 'boiling', title: { zh: '沸腾', en: 'Boiling' }, need: { beaker: 1, thermometer: 1 }, score: 3 },
+  { simId: 'boiling', title: { zh: '沸腾', en: 'Boiling' }, need: { beaker: 1, thermometer: 1, candle: 1 }, score: 4 },
   { simId: 'bar-magnet', title: { zh: '条形磁铁', en: 'Bar magnet' }, need: { barMagnet: 1 }, score: 2 },
-  { simId: 'sound-wave', title: { zh: '音叉', en: 'Tuning fork' }, need: { block: 1 }, score: 1 },
 ];
 
 export function detectAssembly(items) {
@@ -888,14 +888,31 @@ function sceneConvexLens(items, lang) {
       }
       if (Number.isFinite(image.v)) {
         const side = Math.sign(lens.x - obj.x || 1);
+        const tipY = obj.y - 20;
+        const hObj = tipY - axisY;
         const ix = lens.x + side * image.v * PX_PER_CM;
-        const iy = axisY - 20 + (image.orient === 'inverted' ? 40 : 0);
-        // Parallel ray → through F′
-        arrow(ctx, obj.x, obj.y - 20, lens.x, obj.y - 20, RAY, 1.6);
-        arrow(ctx, lens.x, obj.y - 20, ix, iy, RAY2, 1.6);
-        // Ray through optical center
-        arrow(ctx, obj.x, obj.y, lens.x, lens.y, RAY, 1.3);
-        dashLine(ctx, lens.x, lens.y, ix, axisY + (image.orient === 'inverted' ? 20 : 0), GHOST, 1.2);
+        // Image tip from lateral magnification m = −v/u (screen y: above axis is smaller y).
+        const iy = axisY + (image.m || 0) * hObj;
+        if (image.kind === 'real') {
+          // Parallel ray → through F′ to the real image tip.
+          arrow(ctx, obj.x, tipY, lens.x, tipY, RAY, 1.6);
+          arrow(ctx, lens.x, tipY, ix, iy, RAY2, 1.6);
+          arrow(ctx, obj.x, obj.y, lens.x, lens.y, RAY, 1.3);
+          arrow(ctx, lens.x, lens.y, ix, iy, RAY2, 1.2);
+        } else {
+          // Virtual: outgoing diverges; dashed back to the erect virtual tip.
+          const prop = obj.x <= lens.x ? 1 : -1;
+          arrow(ctx, obj.x, tipY, lens.x, tipY, RAY, 1.6);
+          {
+            const hCm = hObj / PX_PER_CM;
+            const { alphaOut } = thinLensRay({ h: hCm, alpha: 0, f, prop });
+            const end = advanceSlope(lens.x, tipY, alphaOut, prop, 100);
+            arrow(ctx, lens.x, tipY, end.x, end.y, RAY2, 1.5);
+            dashLine(ctx, lens.x, tipY, lens.x - side * f * PX_PER_CM, axisY, GHOST, 1.1);
+          }
+          arrow(ctx, obj.x, obj.y, lens.x, lens.y, RAY, 1.3);
+          dashLine(ctx, lens.x, lens.y, ix, iy, GHOST, 1.2);
+        }
         if (screen) {
           label(
             ctx,
@@ -919,10 +936,13 @@ function sceneConvexLens(items, lang) {
   };
   if (Number.isFinite(image.v)) {
     const side = Math.sign(lens.x - obj.x || 1);
+    const axisYGhost = rail ? rail.y : lens.y;
+    const tipOff = (obj.y - 20) - axisYGhost;
     scene.ghost = {
       equip: 'candle',
       x: lens.x + side * image.v * PX_PER_CM,
-      y: obj.y,
+      // Lateral mag maps tip offset; candle body seat follows tip − (−20).
+      y: axisYGhost + (image.m || 0) * tipOff + 20,
       inverted: image.orient === 'inverted',
       virtual: image.kind === 'virtual',
     };
@@ -1214,7 +1234,9 @@ function sceneLever(items, lang) {
   const rawLoads = [...many(items, 'weight'), ...many(items, 'block')];
   if (!rawLoads.length) return null;
   const onBeam = rawLoads.filter((load) => Math.abs(load.x - beam.x) <= 70 && load.y <= beam.y + 28);
-  if (!onBeam.length) {
+  const leftOf = onBeam.filter((load) => load.x < beam.x - 8);
+  const rightOf = onBeam.filter((load) => load.x > beam.x + 8);
+  if (!onBeam.length || !leftOf.length || !rightOf.length) {
     return {
       kind: 'lever',
       simId: 'lever',
@@ -1227,18 +1249,20 @@ function sceneLever(items, lang) {
       draw(ctx) {
         dashLine(ctx, beam.x, beam.y - 36, beam.x, beam.y + 36, MUTED, 1);
         label(ctx, L(lang, '支点', 'fulcrum'), beam.x, beam.y + 44, MUTED, 10, 'center');
-        label(ctx, L(lang, '拖到杠杆上', 'drag onto beam'), beam.x, beam.y - 28, RAY, 11, 'center');
+        label(ctx, L(lang, '拖到杠杆两端', 'drag onto both arms'), beam.x, beam.y - 28, RAY, 11, 'center');
       },
     };
   }
-  const sorted = [...onBeam].sort((a, b) => a.x - b.x);
-  const left = sorted[0];
-  const right = sorted[sorted.length - 1] || left;
+  const left = leftOf.sort((a, b) => a.x - b.x)[0];
+  const right = rightOf.sort((a, b) => b.x - a.x)[0];
+  // Demo scale: 60 px ≈ 1 m arm; G = mg with g = 10 (block 0.5 kg, weight 0.4 kg).
   const L1 = Math.max(0.05, Math.abs(left.x - beam.x) / (PX_PER_CM * 10));
   const L2 = Math.max(0.05, Math.abs(right.x - beam.x) / (PX_PER_CM * 10));
-  const F1 = left.equip === 'block' ? 5 : 4;
-  const F2 = sorted.length > 1 ? (right.equip === 'block' ? 5 : 6) : F1;
+  const loadWeight = (it) => (it.equip === 'block' ? 5 : 4); // N
+  const F1 = loadWeight(left);
+  const F2 = loadWeight(right);
   const out = lever({ F1, L1, F2, L2 });
+  // tau = F1 L1 − F2 L2 > 0 → left-heavy → CCW on the usual school diagram.
   const tip = out.tau > 0 ? 'ccw' : 'cw';
   return {
     kind: 'lever',
@@ -1259,8 +1283,9 @@ function sceneLever(items, lang) {
       label(ctx, L(lang, '支点', 'fulcrum'), beam.x, beam.y + 44, MUTED, 10, 'center');
       const a1 = 28 + Math.min(40, out.tau1 * 40);
       const a2 = 28 + Math.min(40, out.tau2 * 40);
-      arrow(ctx, left.x, left.y - 8, left.x, left.y - 8 + a1, RAY, 2.2);
-      arrow(ctx, right.x, right.y - 8, right.x, right.y - 8 + a2, RAY2, 2.2);
+      // Weight arrows point down (+y).
+      arrow(ctx, left.x, left.y - 10, left.x, left.y - 10 + a1, RAY, 2.2);
+      arrow(ctx, right.x, right.y - 10, right.x, right.y - 10 + a2, RAY2, 2.2);
       if (live) {
         label(ctx, `F₁L₁=${out.tau1.toFixed(2)}`, left.x, left.y - 14, RAY, 10, 'center');
         label(ctx, `F₂L₂=${out.tau2.toFixed(2)}`, right.x, right.y - 14, RAY2, 10, 'center');
@@ -1277,13 +1302,14 @@ function scenePulley(items, lang) {
   const pulleys = many(items, 'pulley');
   const load = one(items, 'weight');
   if (!pulleys.length || !load) return null;
-  const n = Math.min(4, pulleys.length + 1);
+  const n = Math.min(4, Math.max(1, pulleys.length * 2));
   const out = pulley({ n, G: 12, Gp: 2, s: 0.5 });
   return {
     kind: 'pulley',
     simId: 'pulley',
     title: { zh: '滑轮组', en: 'Pulley' },
     score: 4,
+    placementOk: true,
     readout: [
       ro('n', '绳子段数 n', String(out.n)),
       ro('F', '拉力 F', `${out.F.toFixed(2)} N`),
@@ -1316,7 +1342,9 @@ function sceneSpring(items, lang) {
     .sort((a, b) => a.y - b.y)[0];
   const load = hung || one(items, 'weight') || one(items, 'block');
   const hanging = !!(load && Math.abs(load.x - scale.x) < 40 && load.y > scale.y);
-  const x = load && hanging ? Math.max(0.01, Math.abs(load.y - scale.y) / 200) : 0.04;
+  // Map hang gap to extension: slack ~36 px, then ~400 px → 0.12 m full scale.
+  const gap = load && hanging ? Math.abs(load.y - scale.y) : 0;
+  const x = hanging ? Math.max(0, Math.min(0.18, (gap - 36) / 400)) : 0.04;
   const out = hooke({ k: 200, x, xMax: 0.12 });
   return {
     kind: 'spring-scale',
@@ -1357,25 +1385,32 @@ function sceneFriction(items, lang) {
   // unless the pad is absent but the block sits near the scale horizontally.
   const pad = one(items, 'surface');
   if (!pad && Math.abs(block.y - scale.y) > 40) return null;
+  const onPad = !pad || (Math.abs(block.y - pad.y) < 36 && Math.abs(block.x - pad.x) < 80);
   const mu = pad ? 0.4 : 0.25;
-  const out = frictionLaw({ muS: mu, muK: mu * 0.8, m: 1, F: 3, g: 10 }, 0);
+  // Pull F from how far the scale is dragged from the block (classroom demo).
+  const pull = Math.max(0.5, Math.min(8, Math.abs(scale.x - block.x) / 20));
+  const out = frictionLaw({ muS: mu, muK: mu * 0.8, m: 1, F: pull, g: 10 }, 0);
+  const dir = scale.x >= block.x ? 1 : -1;
   return {
     kind: 'friction',
     simId: 'friction',
     title: { zh: '摩擦力', en: 'Friction' },
     score: pad ? 5 : 4,
+    placementOk: onPad,
     readout: [
       ro('μₛ / μₖ', '静/动摩擦因数', `${mu} / ${(mu * 0.8).toFixed(2)}`),
+      ro('F', '拉力 F', `${pull.toFixed(2)} N`),
       ro('f', '摩擦力', `${Math.abs(out.friction).toFixed(2)} N`),
       ro('Regime', '状态', out.regime === 'static' ? L(lang, '静止', 'static') : L(lang, '滑动', 'kinetic')),
+      ...(onPad ? [] : [ro('Align', '对齐', L(lang, '把木块放在表面垫上', 'set the block on the surface'))]),
     ],
     draw(ctx, live) {
       const y = block.y;
-      arrow(ctx, block.x - 10, y - 28, block.x + 40, y - 28, RAY, 2.2);
-      arrow(ctx, block.x + 10, y + 22, block.x - 36, y + 22, RAY2, 2.2);
+      arrow(ctx, block.x, y - 28, block.x + dir * 48, y - 28, RAY, 2.2);
+      arrow(ctx, block.x, y + 22, block.x - dir * 42, y + 22, RAY2, 2.2);
       if (live) {
-        label(ctx, 'F', block.x + 46, y - 28, RAY, 11);
-        label(ctx, 'f', block.x - 44, y + 22, RAY2, 11);
+        label(ctx, 'F', block.x + dir * 54, y - 28, RAY, 11, 'center');
+        label(ctx, 'f', block.x - dir * 50, y + 22, RAY2, 11, 'center');
         label(ctx, out.regime === 'static' ? L(lang, '静止', 'static') : L(lang, '滑动', 'kinetic'), block.x, y - 44, SEC, 11, 'center');
       }
     },
@@ -1386,24 +1421,37 @@ function sceneDensity(items, lang) {
   const cyl = one(items, 'cylinder');
   const sample = one(items, 'block');
   if (!cyl || !sample) return null;
-  const out = densityLab({ rho: 2700, V: 20, V1: 40 });
+  // Immersion: block near the cylinder raises the water line (V₂ − V₁ = V).
+  const nearCyl = Math.hypot(sample.x - cyl.x, sample.y - cyl.y) < 70;
+  const V1 = 40; // cm³ initial mark
+  const V = nearCyl
+    ? Math.max(5, Math.min(40, 8 + Math.max(0, (sample.y - (cyl.y - 20)) / 2)))
+    : 20;
+  const out = densityLab({ rho: 2700, V, V1 }); // aluminium demo sample
+  const placementOk = nearCyl;
   return {
     kind: 'density-lab',
     simId: 'density-lab',
     title: { zh: '测密度', en: 'Density lab' },
     score: 4,
+    placementOk,
     readout: [
       ro('m', '质量 m', `${out.m.toFixed(1)} g`),
-      ro('V', '体积 V', `${out.V.toFixed(1)} cm³`),
-      ro('ρ', '密度 ρ', `${out.rho.toFixed(0)} kg/m³`),
+      ro('V₁', '初体积', `${out.V1.toFixed(1)} cm³`),
+      ro('V₂', '末体积', `${out.V2.toFixed(1)} cm³`),
+      ro('V', '物体体积 V₂−V₁', `${out.V.toFixed(1)} cm³`),
+      ro('ρ', '密度 ρ=m/V', `${out.rhoMeas.toFixed(0)} kg/m³`),
+      ...(placementOk ? [ro('Law', '定律', 'ρ = m / V')] : [ro('Align', '对齐', L(lang, '把木块浸入量筒', 'immerse the block in the cylinder'))]),
     ],
     draw(ctx, live) {
-      dashLine(ctx, cyl.x - 18, cyl.y + 10, cyl.x + 18, cyl.y + 10, RAY2, 1.4);
-      dashLine(ctx, cyl.x - 18, cyl.y - 16, cyl.x + 18, cyl.y - 16, RAY, 1.4);
+      const y1 = cyl.y + 10;
+      const y2 = cyl.y + 10 - (out.V / 40) * 28;
+      dashLine(ctx, cyl.x - 18, y1, cyl.x + 18, y1, RAY2, 1.4);
+      dashLine(ctx, cyl.x - 18, y2, cyl.x + 18, y2, RAY, 1.4);
       if (live) {
-        label(ctx, 'V₁', cyl.x + 22, cyl.y + 10, RAY2, 10);
-        label(ctx, 'V₂', cyl.x + 22, cyl.y - 16, RAY, 10);
-        label(ctx, `ρ=${out.rho.toFixed(0)}`, sample.x, sample.y - 28, SEC, 11, 'center');
+        label(ctx, 'V₁', cyl.x + 22, y1, RAY2, 10);
+        label(ctx, 'V₂', cyl.x + 22, y2, RAY, 10);
+        label(ctx, `ρ=${out.rhoMeas.toFixed(0)}`, sample.x, sample.y - 28, SEC, 11, 'center');
       }
     },
   };
@@ -1414,16 +1462,21 @@ function sceneArchimedes(items, lang) {
   const block = one(items, 'block');
   if (!can || !block) return null;
   const catchCyl = one(items, 'cylinder');
-  const out = archimedes({ V: 4e-5, rho: 1000, g: 9.8, frac: 1 });
+  // Immersion fraction from how deep the block sits in the can.
+  const frac = Math.max(0, Math.min(1, (block.y - (can.y - 24)) / 48));
+  const immersed = Math.abs(block.x - can.x) < 40 && frac > 0.05;
+  const out = archimedes({ V: 4e-5, rho: 1000, g: 9.8, frac: immersed ? Math.max(0.15, frac) : 0 });
   return {
     kind: 'archimedes',
     simId: 'archimedes',
     title: { zh: '阿基米德原理', en: 'Archimedes' },
     score: 4,
+    placementOk: immersed,
     readout: [
       ro('V_displaced', '排开液体体积', `${(out.Vdisp * 1e6).toFixed(1)} cm³`),
       ro('F_buoyant', '浮力', `${out.Fb.toFixed(3)} N`),
       ro('Catch', '接杯', catchCyl ? L(lang, '已放置', 'placed') : L(lang, '未放置', 'missing')),
+      ...(immersed ? [] : [ro('Align', '对齐', L(lang, '把木块浸入溢水杯', 'immerse the block in the overflow can'))]),
     ],
     draw(ctx, live) {
       arrow(ctx, block.x, block.y + 18, block.x, block.y + 18 - Math.min(56, out.Fb * 80), RAY2, 2.2);
@@ -1437,18 +1490,24 @@ function sceneFloat(items, lang) {
   const beaker = one(items, 'beaker');
   const block = one(items, 'block');
   if (!beaker || !block) return null;
-  const rhoO = block.y > beaker.y - 10 ? 800 : 1200;
+  // Deeper in the beaker → denser sample (sinks); near the waterline → wood (floats).
+  // (Previously inverted: deep placement wrongly used ρ = 800.)
+  const waterY = beaker.y - 6;
+  const rhoO = block.y >= waterY + 8 ? 1200 : 800;
   const out = floatState({ mode: 'solid', V: 0.001, rhoO, rhoL: 1000, g: 9.8 });
   const zhState = { floating: '漂浮', suspended: '悬浮', sunk: '下沉' };
+  const placementOk = Math.abs(block.x - beaker.x) < 36;
   return {
     kind: 'float-sink',
     simId: 'float-sink',
     title: { zh: '漂浮与下沉', en: 'Float and sink' },
     score: 4,
+    placementOk,
     readout: [
       ro('State', '状态', L(lang, zhState[out.state] || out.state, out.state)),
       ro('ρ_obj / ρ_fluid', '密度比', (rhoO / 1000).toFixed(2)),
       ro('Fraction in', '浸入比例', out.fraction.toFixed(2)),
+      ...(placementOk ? [] : [ro('Align', '对齐', L(lang, '把木块放到烧杯上方', 'set the block over the beaker'))]),
     ],
     draw(ctx, live) {
       const waterY = beaker.y - 6;
@@ -1471,25 +1530,39 @@ function sceneBuoyWeigh(items, lang) {
   const beaker = one(items, 'beaker');
   const block = one(items, 'block');
   if (!scale || !beaker || !block) return null;
-  const out = weighingBuoyancy({ V: 5e-5, rhoL: 1000, rhoO: 2000, g: 9.8 });
+  const hanging = Math.abs(block.x - scale.x) < 40 && block.y > scale.y;
+  const inLiquid = Math.abs(block.x - beaker.x) < 36 && block.y > beaker.y - 28;
+  const placementOk = hanging && inLiquid;
+  // Fully submerged demo sample denser than water → T = G − Fb.
+  const out = weighingBuoyancy({
+    V: 5e-5,
+    rhoL: 1000,
+    rhoO: placementOk ? 2000 : 2000,
+    g: 9.8,
+  });
+  const Tshow = placementOk ? out.T : out.G; // out of liquid: spring reads weight
+  const FbShow = placementOk ? out.Fb : 0;
   return {
     kind: 'buoyancy-weigh',
     simId: 'buoyancy-weigh',
     title: { zh: '浸没称重', en: 'Weigh under liquid' },
     score: 5,
+    placementOk,
     readout: [
       ro('G', '重力 G', `${out.G.toFixed(2)} N`),
-      ro('F_b', '浮力', `${out.Fb.toFixed(2)} N`),
-      ro('Reading', '示数 T', `${out.T.toFixed(2)} N`),
+      ro('F_b', '浮力', `${FbShow.toFixed(2)} N`),
+      ro('Reading', '示数 T', `${Tshow.toFixed(2)} N`),
+      ro('Law', '定律', placementOk ? 'T = G − Fᵦ' : L(lang, '先悬挂再浸入液体', 'hang, then immerse')),
+      ...(placementOk ? [] : [ro('Align', '对齐', L(lang, '木块挂在测力计下并浸入烧杯', 'hang under scale and immerse in beaker'))]),
     ],
     draw(ctx, live) {
-      dashLine(ctx, scale.x, scale.y + 28, block.x, block.y - 14, SEC, 1.5);
+      dashLine(ctx, scale.x, scale.y + 28, block.x, block.y - 14, hanging ? SEC : MUTED, 1.5);
       arrow(ctx, block.x - 18, block.y, block.x - 18, block.y + 36, RAY, 2);
-      arrow(ctx, block.x + 18, block.y + 10, block.x + 18, block.y - 28, RAY2, 2);
+      if (placementOk) arrow(ctx, block.x + 18, block.y + 10, block.x + 18, block.y - 28, RAY2, 2);
       if (live) {
-        label(ctx, `T=${out.T.toFixed(2)} N`, scale.x + 28, scale.y, SEC, 11);
+        label(ctx, `T=${Tshow.toFixed(2)} N`, scale.x + 28, scale.y, SEC, 11);
         label(ctx, 'G', block.x - 28, block.y + 24, RAY, 10, 'center');
-        label(ctx, 'Fᵦ', block.x + 30, block.y - 16, RAY2, 10, 'center');
+        if (placementOk) label(ctx, 'Fᵦ', block.x + 30, block.y - 16, RAY2, 10, 'center');
       }
     },
   };
@@ -1499,23 +1572,34 @@ function sceneSolidPressure(items, lang) {
   const block = one(items, 'block');
   const pad = one(items, 'surface');
   if (!block || !pad) return null;
-  const out = solidPressure({ F: 20, A: 0.002 });
+  const onPad = Math.abs(block.y - pad.y) < 36 && Math.abs(block.x - pad.x) < 80;
+  // Flat face vs edge: higher seat → smaller contact area (classroom demo).
+  const edgeOn = onPad && block.y < pad.y - 8;
+  const A = edgeOn ? 0.0005 : 0.002; // m²
+  const F = 20;
+  const out = solidPressure({ F, A });
   return {
     kind: 'solid-pressure',
     simId: 'solid-pressure',
     title: { zh: '固体压强', en: 'Solid pressure' },
     score: 3,
+    placementOk: onPad,
     readout: [
-      ro('F', '压力 F', '20 N'),
-      ro('A', '受力面积 A', '0.002 m²'),
-      ro('p=F/A', '压强 p', `${(out.p ?? 10000).toFixed?.(0) ?? '—'} Pa`),
+      ro('F', '压力 F', `${F} N`),
+      ro('A', '受力面积 A', `${A} m²`),
+      ro('Face', '接触面', edgeOn
+        ? L(lang, '较小（立放）', 'smaller (on edge)')
+        : L(lang, '较大（平放）', 'larger (flat)')),
+      ro('p=F/A', '压强 p', `${(out.p ?? 0).toFixed?.(0) ?? '—'} Pa`),
+      ...(onPad ? [ro('Law', '定律', 'p = F / A')] : [ro('Align', '对齐', L(lang, '把木块放到表面上', 'set the block on the surface'))]),
     ],
     draw(ctx, live) {
       arrow(ctx, block.x, block.y - 24, block.x, block.y + 8, RAY, 2.4);
       ctx.save();
       ctx.strokeStyle = RAY2;
       ctx.setLineDash([3, 3]);
-      ctx.strokeRect(block.x - 20, pad.y - 6, 40, 10);
+      const aw = edgeOn ? 16 : 40;
+      ctx.strokeRect(block.x - aw / 2, pad.y - 6, aw, 10);
       ctx.restore();
       if (live) {
         label(ctx, 'F', block.x + 14, block.y - 18, RAY, 11);
@@ -1532,19 +1616,23 @@ function sceneLiquidPressure(items, lang) {
   // Thermometer in the beaker → melting/boiling teaching scene instead.
   if (one(items, 'thermometer')) return null;
   if (one(items, 'block') || one(items, 'cylinder') || one(items, 'overflowCan')) return null;
-  const out = hydrostatics({ rho: 1000, g: 9.8, h: 0.2, p0: 1e5 });
+  // Depth from waterline to beaker floor (~0.05–0.30 m classroom scale).
+  const h = Math.max(0.05, Math.min(0.30, 0.12 + (beaker.y - 180) / 800));
+  const out = hydrostatics({ rho: 1000, g: 9.8, h, p0: 1e5, A1: 0.01, A2: 0.01, h1: h, rho2: 1000 });
   return {
     kind: 'liquid-pressure',
     simId: 'liquid-pressure',
     title: { zh: '液体压强', en: 'Liquid pressure' },
     score: 2,
+    placementOk: true,
     readout: [
-      ro('h', '深度 h', '0.20 m'),
+      ro('h', '深度 h', `${h.toFixed(2)} m`),
       ro('p', '压强 p=ρgh', `${out.pGauge.toFixed(0)} Pa`),
+      ro('Law', '定律', 'p = ρ g h'),
     ],
     draw(ctx, live) {
       const top = beaker.y - 22;
-      const depth = beaker.y + 14;
+      const depth = top + h * 120; // px sketch of depth
       dashLine(ctx, beaker.x - 20, top, beaker.x + 20, top, MUTED, 1.2);
       arrow(ctx, beaker.x + 26, top, beaker.x + 26, depth, RAY, 2);
       if (live) {
@@ -1557,21 +1645,27 @@ function sceneLiquidPressure(items, lang) {
 
 function sceneAtmosphere(items, lang) {
   if (!one(items, 'beaker') || !one(items, 'cylinder')) return null;
+  const out = torricelli({ P: 1.013e5, g: 9.8, r: 0.005 });
+  const hCm = out.h * 100;
   return {
     kind: 'atmosphere',
     simId: 'atmosphere',
     title: { zh: '大气压', en: 'Atmosphere' },
     score: 3,
+    placementOk: true,
     readout: [
       ro('p₀', '大气压', '1.013×10⁵ Pa'),
-      ro('Torricelli', '托里拆利', L(lang, '约 76 cm 水银柱', '~76 cm Hg')),
+      ro('h', '水银柱高度', `${hCm.toFixed(1)} cm`),
+      ro('Torricelli', '托里拆利', 'P = ρ_Hg g h'),
     ],
     draw(ctx, live) {
       const cyl = one(items, 'cylinder');
       const beaker = one(items, 'beaker');
       if (!cyl || !beaker) return;
-      dashLine(ctx, cyl.x, cyl.y + 24, cyl.x, cyl.y - 40, RAY, 1.5);
-      if (live) label(ctx, '76 cm Hg', cyl.x + 18, cyl.y - 20, SEC, 11);
+      const topY = cyl.y - Math.min(70, 20 + hCm * 0.5);
+      dashLine(ctx, cyl.x, beaker.y - 8, cyl.x, topY, RAY, 1.5);
+      dashLine(ctx, beaker.x - 16, beaker.y - 8, beaker.x + 16, beaker.y - 8, MUTED, 1.2);
+      if (live) label(ctx, `${hCm.toFixed(0)} cm Hg`, cyl.x + 18, (cyl.y + topY) / 2, SEC, 11);
     },
   };
 }
@@ -1616,21 +1710,27 @@ function sceneRuler(items, lang) {
   const ruler = one(items, 'ruler');
   if (!ruler) return null;
   const obj = one(items, 'block');
-  const trueCm = obj ? Math.abs(obj.x - ruler.x) / PX_PER_CM : 5.42;
+  // Object length = block width on the ruler; fall back to a demo stick when alone.
+  const blockW = (EQUIPMENT.block?.w || 48);
+  const trueCm = obj ? blockW / PX_PER_CM : 5.42;
   const out = rulerReading({ trueCm, division: 0.1 });
   return {
     kind: 'ruler',
     simId: 'ruler',
     title: { zh: '刻度尺', en: 'Ruler' },
     score: 2,
+    placementOk: true,
     readout: [
       ro('True', '真实长度', `${out.trueCm.toFixed(2)} cm`),
       ro('Reading', '读数', `${out.reading.toFixed(2)} cm`),
     ],
     draw(ctx, live) {
-      if (!obj) return;
-      const x0 = Math.min(ruler.x, obj.x);
-      const x1 = Math.max(ruler.x, obj.x);
+      if (!obj) {
+        if (live) label(ctx, `${out.reading.toFixed(2)} cm`, ruler.x, ruler.y - 28, SEC, 11, 'center');
+        return;
+      }
+      const x0 = obj.x - blockW / 2;
+      const x1 = obj.x + blockW / 2;
       dashLine(ctx, x0, ruler.y - 18, x1, ruler.y - 18, RAY, 1.5);
       label(ctx, `${out.reading.toFixed(2)} cm`, (x0 + x1) / 2, ruler.y - 30, SEC, 11, 'center');
       if (live) label(ctx, L(lang, '估读到分度值下一位', 'estimate one digit past division'), (x0 + x1) / 2, ruler.y - 44, MUTED, 10, 'center');
@@ -1664,28 +1764,44 @@ function tipInBeaker(th, beaker) {
   return !!beaker && Math.abs(th.x - beaker.x) < 28 && th.y > beaker.y - 30 && th.y < beaker.y + 28;
 }
 
-function sceneThermometer(items, lang) {
-  const th = one(items, 'thermometer');
-  if (!th) return null;
-  // Ambient 20 °C; tip inside beaker bbox or near candle raises T.
-  let T = 20;
+function beakerHeated(beaker, items) {
+  // Heat source is a candle under/near the beaker — never invent heat from canvas y.
+  const candle = one(items, 'candle');
+  return !!(beaker && candle && Math.hypot(candle.x - beaker.x, candle.y - beaker.y) < 100);
+}
+
+/** Shared probe temperature so draw + melting/boiling/thermometer agree. */
+function probeTemperature(th, items) {
+  if (th.props?.T != null && Number.isFinite(th.props.T)) return th.props.T;
   const candle = one(items, 'candle');
   const beaker = one(items, 'beaker');
   const inBeaker = tipInBeaker(th, beaker);
-  if (inBeaker) T = 80;
-  else if (candle && Math.hypot(candle.x - th.x, candle.y - th.y) < 90) T = 48;
-  if (th.props?.T != null && Number.isFinite(th.props.T)) T = th.props.T;
+  if (inBeaker) return beakerHeated(beaker, items) ? 100 : 0; // boiling vs ice-melt plateau
+  if (candle && Math.hypot(candle.x - th.x, candle.y - th.y) < 90) return 48;
+  return 20;
+}
+
+function sceneThermometer(items, lang) {
+  const th = one(items, 'thermometer');
+  if (!th) return null;
+  const candle = one(items, 'candle');
+  const beaker = one(items, 'beaker');
+  const inBeaker = tipInBeaker(th, beaker);
+  const T = probeTemperature(th, items);
   const out = thermometerReading({ T, Tmin: -20, Tmax: 100 });
   return {
     kind: 'thermometer',
     simId: 'thermometer',
     title: { zh: '温度计', en: 'Thermometer' },
     score: 2,
+    placementOk: true,
     readout: [
       ro('T', '温度', `${out.T.toFixed(1)} °C`),
       ro('Reading', '读数', `${out.reading.toFixed(1)} °C`),
       ro('Probe', '探头', inBeaker
-        ? L(lang, '探头在烧杯内', 'tip in beaker')
+        ? (beakerHeated(beaker, items)
+          ? L(lang, '烧杯内（加热）', 'in beaker (heated)')
+          : L(lang, '烧杯内（熔化平台）', 'in beaker (melt plateau)'))
         : candle && Math.hypot(candle.x - th.x, candle.y - th.y) < 90
           ? L(lang, '近蜡烛', 'near candle')
           : L(lang, '室温', 'room')),
@@ -1693,6 +1809,7 @@ function sceneThermometer(items, lang) {
     draw(ctx, live) {
       label(ctx, `${out.reading.toFixed(1)} °C`, th.x + 22, th.y, RAY, 11, 'left');
       if (live && T > 25) label(ctx, L(lang, '受热升高', 'heated'), th.x, th.y + 40, MUTED, 10, 'center');
+      if (live && inBeaker && T <= 0.5) label(ctx, L(lang, '熔化平台 0 °C', 'melt plateau 0 °C'), th.x, th.y + 40, MUTED, 10, 'center');
     },
   };
 }
@@ -1703,24 +1820,34 @@ function sceneMelting(items, lang) {
   if (!beaker || !th) return null;
   // Require tip near / in beaker so melting is placement-aware.
   if (!tipInBeaker(th, beaker) && Math.hypot(beaker.x - th.x, beaker.y - th.y) > 70) return null;
+  // Candle heat belongs to boiling, not the ice-melt plateau.
+  if (beakerHeated(beaker, items)) return null;
+  // Demo clock mid-plateau so readout matches melting() (crystal, Tm = 0 °C).
+  const out = meltingLaw({
+    m: 0.1, P: 200, cS: 2100, cL: 4200, Lf: 3.34e5, T0: -20, Tm: 0, crystal: true,
+  }, 100);
+  const T = tipInBeaker(th, beaker) ? out.T : probeTemperature(th, items);
   return {
     kind: 'melting',
     simId: 'melting',
     title: { zh: '熔化', en: 'Melting' },
     score: 3,
+    placementOk: tipInBeaker(th, beaker),
     readout: [
-      ro('Process', '过程', L(lang, '晶体熔化平台（温度不变）', 'crystal melting plateau')),
-      ro('Note', '说明', L(lang, '加热时固液共存段 T 不变', 'T steady while solid+liquid')),
-      ro('T', '平台温度', '0 °C'),
+      ro('Phase', '物态', out.phase === 'melting'
+        ? L(lang, '熔化（固液共存）', 'melting (solid+liquid)')
+        : out.phase),
+      ro('T', '温度', `${T.toFixed(0)} °C`),
+      ro('Fraction', '已熔比例', out.fraction == null ? '—' : out.fraction.toFixed(2)),
+      ro('Law', '定律', L(lang, '晶体熔化时 T 不变（吸热）', 'crystal: T steady while melting')),
       ro('Probe', '探头', tipInBeaker(th, beaker)
         ? L(lang, '探头在烧杯内', 'tip in beaker')
         : L(lang, '近烧杯', 'near beaker')),
     ],
     draw(ctx, live) {
       const beaker = one(items, 'beaker');
-      const th = one(items, 'thermometer');
-      if (!beaker || !th) return;
-      // Mini T–t sketch from teaching relation: rise → plateau → rise.
+      if (!beaker) return;
+      // Mini T–t from melting(): rise → plateau → rise.
       const ox = beaker.x + 48;
       const oy = beaker.y + 10;
       ctx.save();
@@ -1750,20 +1877,25 @@ function sceneBoiling(items, lang) {
   const beaker = one(items, 'beaker');
   const th = one(items, 'thermometer');
   if (!beaker || !th) return null;
-  // Prefer melting when tip is in beaker without a nearby candle; boiling when heated lower or candle present.
-  const candle = one(items, 'candle');
-  const heated = (beaker.y >= 200) || (candle && Math.hypot(candle.x - beaker.x, candle.y - beaker.y) < 100);
-  if (!heated) return null;
+  if (!beakerHeated(beaker, items)) return null;
   if (!tipInBeaker(th, beaker) && Math.hypot(beaker.x - th.x, beaker.y - th.y) > 70) return null;
+  const out = boilingLaw({
+    m: 0.1, P: 400, cL: 4200, cV: 2000, Lv: 2.26e6, T0: 20, Tb: 100,
+  }, 100);
+  const T = tipInBeaker(th, beaker) ? out.T : probeTemperature(th, items);
   return {
     kind: 'boiling',
     simId: 'boiling',
     title: { zh: '沸腾', en: 'Boiling' },
-    score: 3,
+    score: 4,
+    placementOk: tipInBeaker(th, beaker),
     readout: [
-      ro('Process', '过程', L(lang, '沸腾时温度保持在沸点', 'T holds at boiling point')),
-      ro('Note', '说明', L(lang, '继续吸热，温度不变', 'heat in, T unchanged')),
-      ro('T', '沸点', '100 °C'),
+      ro('Phase', '物态', out.phase === 'boiling'
+        ? L(lang, '沸腾（汽液共存）', 'boiling (liquid+vapour)')
+        : out.phase),
+      ro('T', '温度', `${T.toFixed(0)} °C`),
+      ro('Fraction', '已汽化比例', out.fraction == null ? '—' : out.fraction.toFixed(2)),
+      ro('Law', '定律', L(lang, '沸腾时 T 不变（吸热）', 'T steady while boiling')),
     ],
     draw(ctx, live) {
       const beaker = one(items, 'beaker');
@@ -1795,17 +1927,20 @@ function sceneBoiling(items, lang) {
 function sceneMagnet(items, lang) {
   const mag = one(items, 'barMagnet');
   if (!mag) return null;
-  const out = barMagnet({ strength: 1, flip: false });
+  const flip = !!mag.props?.flip;
+  const out = barMagnet({ strength: 1, flip });
   const leftN = out.north === 'left';
   return {
     kind: 'bar-magnet',
     simId: 'bar-magnet',
     title: { zh: '条形磁铁', en: 'Bar magnet' },
     score: 2,
+    placementOk: true,
     readout: [
       ro('Poles', '磁极', `N=${out.north} · S=${out.south}`),
       ro('Field', '磁场', L(lang, '外部从 N 到 S', 'outside N→S')),
       ro('Lines', '磁感线条数', String(out.lineCount)),
+      ro('Hint', '操作', L(lang, '单击磁铁翻转磁极', 'click magnet to flip poles')),
     ],
     draw(ctx, live) {
       const nX = leftN ? mag.x - 28 : mag.x + 28;
@@ -1825,6 +1960,7 @@ function sceneMagnet(items, lang) {
         ctx.bezierCurveTo(nX + sign * bulge, y0 - bulge * 0.15, sX - sign * bulge, y0 - bulge * 0.15, sX, y0);
         ctx.stroke();
         ctx.restore();
+        // Arrow tip at S: outside field lines run N → S.
         arrow(ctx, sX - sign * 14, y0 - 3, sX - sign * 2, y0, RAY, 1.4);
       }
       if (live) label(ctx, L(lang, '磁体外：N → S', 'outside: N → S'), mag.x, mag.y + 40, SEC, 11, 'center');
@@ -1944,32 +2080,9 @@ function sceneCircuit(items, lang) {
   };
 }
 
-function sceneSound(items, lang) {
-  // Only a lone block — never steal lever / fluids / measure.
-  const block = one(items, 'block');
-  if (!block || items.length !== 1) return null;
-  return {
-    kind: 'sound-wave',
-    simId: 'sound-wave',
-    title: { zh: '声音', en: 'Sound' },
-    score: 1,
-    readout: [
-      ro('Note', '说明', L(lang, '振动发声（示意）', 'vibration makes sound')),
-    ],
-    draw(ctx, live) {
-      for (let i = 1; i <= 3; i += 1) {
-        ctx.save();
-        ctx.strokeStyle = RAY2;
-        ctx.globalAlpha = 0.55 - i * 0.12;
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.arc(block.x, block.y, 18 + i * 14, -0.9, 0.9);
-        ctx.stroke();
-        ctx.restore();
-      }
-      if (live) label(ctx, L(lang, '振动 → 波', 'vibration → wave'), block.x, block.y + 42, MUTED, 10, 'center');
-    },
-  };
+function sceneSound() {
+  // No junior gear models a tuning fork; a lone wood block is not a sound source.
+  return null;
 }
 
 /** Collect item ids claimed by a scene so leftover gear can form other scenes. */
@@ -2095,8 +2208,9 @@ function claimIds(kind, items) {
     case 'atmosphere':
       return ids(one(items, 'beaker'), one(items, 'cylinder'));
     case 'melting':
-    case 'boiling':
       return ids(one(items, 'beaker'), one(items, 'thermometer'));
+    case 'boiling':
+      return ids(one(items, 'beaker'), one(items, 'thermometer'), one(items, 'candle'));
     case 'liquid-pressure':
       return ids(one(items, 'beaker'));
     case 'balance': {

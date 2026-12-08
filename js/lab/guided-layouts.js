@@ -226,10 +226,11 @@ export const GUIDED_LAYOUTS = {
   boiling: {
     simId: 'boiling',
     title: { zh: '沸腾', en: 'Boiling' },
-    tray: ['beaker', 'thermometer'],
+    tray: ['beaker', 'thermometer', 'candle'],
     slots: [
-      { id: 'beaker', x: 0.42, y: 0.55, equip: 'beaker', label: { zh: '液体', en: 'Liquid' } },
-      { id: 'th', x: 0.58, y: 0.45, equip: 'thermometer', label: { zh: '温度计', en: 'Thermometer' } },
+      { id: 'beaker', x: 0.42, y: 0.48, equip: 'beaker', label: { zh: '液体', en: 'Liquid' } },
+      { id: 'th', x: 0.55, y: 0.40, equip: 'thermometer', label: { zh: '温度计', en: 'Thermometer' } },
+      { id: 'heat', x: 0.42, y: 0.68, equip: 'candle', label: { zh: '热源', en: 'Heat' } },
     ],
   },
   'bar-magnet': {
@@ -238,14 +239,6 @@ export const GUIDED_LAYOUTS = {
     tray: ['barMagnet'],
     slots: [
       { id: 'mag', x: 0.50, y: 0.50, equip: 'barMagnet', label: { zh: '磁铁', en: 'Magnet' } },
-    ],
-  },
-  'sound-wave': {
-    simId: 'sound-wave',
-    title: { zh: '音叉', en: 'Tuning fork' },
-    tray: ['block'],
-    slots: [
-      { id: 'fork', x: 0.40, y: 0.50, equip: 'block', label: { zh: '音叉座', en: 'Fork stand' } },
     ],
   },
 };

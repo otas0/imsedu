@@ -1156,7 +1156,9 @@ export function drawFreeLab(ctx, w, h, state, lang) {
       let T = 20;
       const beaker = state.items.find((e) => e.equip === 'beaker');
       const candle = state.items.find((e) => e.equip === 'candle');
-      if (beaker && Math.abs(it.x - beaker.x) < 28 && it.y > beaker.y - 30 && it.y < beaker.y + 28) T = 80;
+      const inBeaker = beaker && Math.abs(it.x - beaker.x) < 28 && it.y > beaker.y - 30 && it.y < beaker.y + 28;
+      const heated = !!(beaker && candle && Math.hypot(candle.x - beaker.x, candle.y - beaker.y) < 100);
+      if (inBeaker) T = heated ? 100 : 0;
       else if (candle && Math.hypot(candle.x - it.x, candle.y - it.y) < 90) T = 48;
       if (it.props?.T != null && Number.isFinite(it.props.T)) T = it.props.T;
       opts.T = T;
@@ -1522,6 +1524,9 @@ export function freeLabPointer(ev, state, w, h) {
           } else if (it.equip === 'stopwatch') {
             if (!it.props) it.props = {};
             it.props.t = Math.round(((it.props.t || 0) + 1) * 100) / 100;
+          } else if (it.equip === 'barMagnet') {
+            if (!it.props) it.props = {};
+            it.props.flip = !it.props.flip;
           }
         }
         syncFocusFromSelection(state);

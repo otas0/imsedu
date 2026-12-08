@@ -579,6 +579,20 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
   assert(inferScene(free.items, 'zh')?.kind === 'lever', 'block + lever → lever');
   free.items = [{ id: 'bk', equip: 'beaker', x: 280, y: 220 }, { id: 'th', equip: 'thermometer', x: 300, y: 200 }];
   assert(inferScene(free.items, 'zh')?.kind === 'melting', 'beaker + thermometer → melting');
+  free.items = [
+    { id: 'bk', equip: 'beaker', x: 280, y: 220 },
+    { id: 'th', equip: 'thermometer', x: 300, y: 200 },
+    { id: 'heat', equip: 'candle', x: 280, y: 280 },
+  ];
+  assert(inferScene(free.items, 'zh')?.kind === 'boiling', 'beaker + thermometer + candle → boiling');
+  free.items = [{ id: 'bk', equip: 'beaker', x: 300, y: 220 }, { id: 'b', equip: 'block', x: 300, y: 240 }];
+  const sink = inferScene(free.items, 'zh');
+  assert(sink?.kind === 'float-sink' && /1\.20|下沉|sunk/.test(sink.readout.map((r) => `${r.value}`).join(' ')), 'deep block denser → sinks');
+  free.items = [{ id: 'bk', equip: 'beaker', x: 300, y: 220 }, { id: 'b', equip: 'block', x: 300, y: 200 }];
+  const floatSc = inferScene(free.items, 'zh');
+  assert(floatSc?.kind === 'float-sink' && /0\.80|漂浮|floating/.test(floatSc.readout.map((r) => `${r.value}`).join(' ')), 'shallow block lighter → floats');
+  free.items = [{ id: 'b', equip: 'block', x: 220, y: 200 }];
+  assert(inferScene(free.items, 'zh') == null, 'lone block is not a sound/tuning-fork scene');
   free.items = [{ id: 'm', equip: 'planeMirror', x: 320, y: 200 }];
   const tab = freeLabPointer({ type: 'down', x: 20, y: 20 }, free, 640, 400);
   assert(tab.consumed && free.group === null, 'free-lab accordion collapses open section');

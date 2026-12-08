@@ -66,19 +66,43 @@ function rayDir(angleDeg) {
   return { dx: Math.cos(a), dy: Math.sin(a) };
 }
 
+/** Emission point at the aperture of a directed source (along its aim). */
+function sourceAperture(light, along = 18) {
+  const { dx, dy } = rayDir(light.angle || 0);
+  return { x: light.x + dx * along, y: light.y + dy * along, dx, dy };
+}
+
+/** Parallel-bundle origin for offset `off` (px, perpendicular to aim). */
+function parallelOrigin(light, off, along = 16) {
+  const { dx, dy } = rayDir(light.angle || 0);
+  // Perpendicular in screen coords (rotate aim by +90°): (-dy, dx)
+  return {
+    x: light.x + dx * along - dy * off,
+    y: light.y + dy * along + dx * off,
+    dx,
+    dy,
+  };
+}
+
 /** Hit of a ray from (x,y) along angle onto a vertical line at mx (finite height). */
 function hitVerticalMirror(srcX, srcY, angleDeg, mx, my, halfH = 34) {
   const { dx, dy } = rayDir(angleDeg);
   if (Math.abs(dx) < 1e-6) return null;
   const t = (mx - srcX) / dx;
-  if (t <= 1) return null;
+  if (t <= 0) return null;
   const hy = srcY + dy * t;
   if (hy < my - halfH || hy > my + halfH) {
     // Clamp to tip so students still see a miss-hint ray.
     const cy = Math.max(my - halfH, Math.min(my + halfH, hy));
-    return { x: mx, y: cy, t, miss: Math.abs(hy - cy) > 0.5, rawY: hy };
+    return { x: mx, y: cy, t, miss: Math.abs(hy - cy) > 0.5, rawY: hy, dx, dy };
   }
-  return { x: mx, y: hy, t, miss: false, rawY: hy };
+  return { x: mx, y: hy, t, miss: false, rawY: hy, dx, dy };
+}
+
+/** Advance a lab-slope ray from (x,y) by pixel length along ±x propagation. */
+function advanceSlope(x, y, alphaLab, prop, len) {
+  const dx = prop * len;
+  return { x: x + dx, y: y + alphaLab * dx };
 }
 
 function countEquip(items) {
@@ -313,27 +337,45 @@ function sceneReflection(items, lang, probes) {
     const base = light.angle;
     for (const off of offsetsForSource(light.kind)) {
       const ang = light.kind === 'pointSource' ? base + off : base;
-      const ox = light.kind === 'parallelSource'
-        ? light.x - Math.sin((base * Math.PI) / 180) * off
-        : light.x;
-      const oy = light.kind === 'parallelSource'
-        ? light.y + Math.cos((base * Math.PI) / 180) * off
-        : light.y;
+      let ox;
+      let oy;
+      if (light.kind === 'parallelSource') {
+        const o = parallelOrigin(light, off);
+        ox = o.x;
+        oy = o.y;
+      } else if (light.kind === 'laserPen') {
+        const a = sourceAperture(light);
+        ox = a.x;
+        oy = a.y;
+      } else {
+        ox = light.x;
+        oy = light.y;
+      }
       const hit = hitVerticalMirror(ox, oy, ang, mx, mirror.y);
       if (!hit) continue;
-      // For directed sources, reconstruct source from ray param if angled.
+      // Vector reflection on a vertical mirror: (dx,dy) → (−dx, dy).
       const { dx, dy } = rayDir(ang);
-      const fromX = hit.x - dx * Math.min(140, hit.t);
-      const fromY = hit.y - dy * Math.min(140, hit.t);
-      const oneRay = reflectOne(
-        light.kind === 'pointSource' ? light.x : fromX,
-        light.kind === 'pointSource' ? light.y : fromY,
-        hit.x,
-        hit.y,
-        mx,
-      );
-      oneRay.miss = hit.miss;
-      bundle.push(oneRay);
+      const bounce = reflectVertical(dx, dy);
+      const bLen = Math.hypot(bounce.dx, bounce.dy) || 1;
+      const rayLen = 120;
+      const faceLeft = ox <= mx;
+      const nx = faceLeft ? -1 : 1;
+      const approachX = Math.abs(mx - ox);
+      const approachY = hit.y - oy;
+      const thetaDeg = Math.abs(Math.atan2(approachY, Math.max(8, approachX)) * 180 / Math.PI);
+      const law = reflectionLaw({ theta: Math.min(80, thetaDeg) });
+      bundle.push({
+        faceLeft,
+        nx,
+        law,
+        hx: hit.x,
+        hy: hit.y,
+        sx: ox,
+        sy: oy,
+        rex: hit.x + (bounce.dx / bLen) * rayLen,
+        rey: hit.y + (bounce.dy / bLen) * rayLen,
+        miss: hit.miss,
+      });
     }
     primary = bundle.find((r) => !r.miss) || bundle[0];
   } else {
@@ -417,21 +459,22 @@ function sceneRefraction(items, lang, probes) {
   if (candles.length >= 2) return null;
   const light = pickLightSource(items);
   let src;
+  let aimedRay = null; // { ox, oy, ang, hitY } for directed electric sources
   if (light && light.kind !== 'candle') {
     const ang = light.angle;
-    const faceHint = light.x <= glass.x;
+    const origin = light.kind === 'laserPen'
+      ? sourceAperture(light)
+      : light.kind === 'parallelSource'
+        ? parallelOrigin(light, 0)
+        : { x: light.x, y: light.y };
+    const faceHint = origin.x <= glass.x;
     const enterFace = faceHint ? glass.x - 10 : glass.x + 10;
-    const hit = hitVerticalMirror(light.x, light.y, ang, enterFace, glass.y, 36);
+    const hit = hitVerticalMirror(origin.x, origin.y, ang, enterFace, glass.y, 36);
     if (hit) {
-      const { dx, dy } = rayDir(ang);
-      src = {
-        x: hit.x - dx * Math.min(120, hit.t),
-        y: hit.y - dy * Math.min(120, hit.t),
-        synthetic: false,
-        kind: light.kind,
-      };
+      aimedRay = { ox: origin.x, oy: origin.y, ang, hitY: hit.y, miss: hit.miss };
+      src = { x: origin.x, y: origin.y, synthetic: false, kind: light.kind };
     } else {
-      src = { x: light.x, y: light.y, synthetic: false, kind: light.kind };
+      src = { x: origin.x, y: origin.y, synthetic: false, kind: light.kind };
     }
   } else {
     const candle = light?.kind === 'candle' ? light.item : candles[0];
@@ -445,11 +488,24 @@ function sceneRefraction(items, lang, probes) {
   const faceLeft = src.x <= glass.x;
   const enterX = faceLeft ? left : right;
   const exitX = faceLeft ? right : left;
-  const hy = Math.max(glass.y - 30, Math.min(glass.y + 30, src.y));
+  const hy = aimedRay
+    ? Math.max(glass.y - 30, Math.min(glass.y + 30, aimedRay.hitY))
+    : Math.max(glass.y - 30, Math.min(glass.y + 30, src.y));
+  // Incidence from the normal: for a directed ray use its aim vs ±x normal.
+  let theta1;
+  if (aimedRay) {
+    const { dx, dy } = rayDir(aimedRay.ang);
+    const toward = faceLeft ? 1 : -1; // inward normal from air into glass along +x if faceLeft
+    // Angle from surface normal (horizontal): |atan2(dy, |dx|)|.
+    theta1 = Math.min(80, Math.abs(Math.atan2(dy * toward, Math.max(0.05, Math.abs(dx))) * 180 / Math.PI));
+  } else {
+    const dx = enterX - src.x;
+    const dy = hy - src.y;
+    const approachX = Math.abs(dx);
+    theta1 = Math.min(80, Math.abs(Math.atan2(dy, Math.max(8, approachX)) * 180 / Math.PI));
+  }
   const dx = enterX - src.x;
   const dy = hy - src.y;
-  const approachX = Math.abs(dx);
-  const theta1 = Math.min(80, Math.abs(Math.atan2(dy, Math.max(8, approachX)) * 180 / Math.PI));
   const into = snell({ theta: theta1, n1: 1, n2: N_GLASS });
   let tir = false;
   let theta2 = into.theta2;
@@ -669,11 +725,14 @@ function sceneParallelFocus(items, lang) {
         label(ctx, L(lang, '对准光轴后再看会聚', 'align to axis, then focus'), lens.x, axisY - 36, RAY, 11, 'center');
         return;
       }
+      const prop = side;
+      const aim = prop > 0 ? 0 : 180;
       const offs = [-14, 0, 14];
       for (const off of offs) {
-        const y0 = axisY + off;
-        arrow(ctx, src.x + 20 * side, y0, lens.x, y0, RAY, off === 0 ? 2.2 : 1.5);
-        arrow(ctx, lens.x, y0, focusX, axisY, RAY2, off === 0 ? 2.2 : 1.5);
+        const o = parallelOrigin({ x: src.x, y: axisY, angle: aim }, off);
+        arrow(ctx, o.x, o.y, lens.x, o.y, RAY, off === 0 ? 2.2 : 1.5);
+        // Axial parallel rays through a convex lens meet at F on the far side.
+        arrow(ctx, lens.x, o.y, focusX, axisY, RAY2, off === 0 ? 2.2 : 1.5);
       }
       ctx.save();
       ctx.fillStyle = SEC;
@@ -691,9 +750,99 @@ function sceneParallelFocus(items, lang) {
   };
 }
 
+/**
+ * Point source through a thin lens: conjugate point imaging + fan of rays.
+ * (Do not reuse candle tip constructions — a point has no object height.)
+ */
+function scenePointLens(items, lang, fCm) {
+  const lens = one(items, fCm > 0 ? 'convexLens' : 'concaveLens');
+  const obj = one(items, 'pointSource');
+  if (!lens || !obj) return null;
+  if (one(items, 'candle') || one(items, 'parallelSource')) return null;
+  const rail = one(items, 'opticalRail');
+  const axisY = rail ? rail.y : lens.y;
+  const AXIS_EPS = 14;
+  const aligned = Math.abs(lens.y - axisY) <= AXIS_EPS && Math.abs(obj.y - axisY) <= AXIS_EPS + 10;
+  const prop = obj.x <= lens.x ? 1 : -1;
+  const u = Math.max(2, Math.abs(obj.x - lens.x) / PX_PER_CM);
+  const hObjCm = (obj.y - axisY) / PX_PER_CM;
+  const image = thinLens({ u, f: fCm, h: Math.abs(hObjCm) < 1e-6 ? 1e-3 : hObjCm });
+  const side = Math.sign(lens.x - obj.x || 1);
+  const ix = Number.isFinite(image.v) ? lens.x + side * image.v * PX_PER_CM : lens.x;
+  const iy = axisY + (image.m || 0) * (obj.y - axisY);
+  const fPx = Math.abs(fCm) * PX_PER_CM;
+  const apertures = [-18, -9, 0, 9, 18];
+  return {
+    kind: fCm > 0 ? 'convex-lens' : 'vision',
+    simId: fCm > 0 ? 'convex-lens' : 'vision',
+    title: fCm > 0
+      ? { zh: '点光源成像', en: 'Point-source imaging' }
+      : { zh: '点光源 · 凹透镜', en: 'Point + concave lens' },
+    score: 6,
+    placementOk: aligned && Number.isFinite(image.v),
+    ghost: Number.isFinite(image.v)
+      ? { equip: 'pointSource', x: ix, y: iy, virtual: image.kind === 'virtual' }
+      : null,
+    readout: [
+      ro('u', '物距 u', `${u.toFixed(1)} cm`),
+      ro('f', '焦距 f', `${fCm} cm`),
+      ro('h', '物高 h', `${hObjCm.toFixed(2)} cm`),
+      ...(Number.isFinite(image.v)
+        ? [
+          ro('v', '像距 v', `${image.v.toFixed(1)} cm`),
+          ro('m', '放大率 m', image.m.toFixed(2)),
+          ro('Image', '像', L(
+            lang,
+            `${image.kind === 'real' ? '实像' : '虚像'} · 点像`,
+            `${image.kind} point image`,
+          )),
+        ]
+        : [ro('v', '像距 v', '∞')]),
+      ro('Align', '对齐', aligned
+        ? L(lang, '点光源与透镜共轴', 'point source co-axial with lens')
+        : L(lang, '请对齐到光轴高度', 'align to the optical axis')),
+    ],
+    draw(ctx, live) {
+      dashLine(ctx, Math.min(obj.x, lens.x) - 40, axisY, Math.max(obj.x, lens.x) + 80, axisY, MUTED, 1);
+      dashLine(ctx, lens.x - fPx, axisY - 8, lens.x - fPx, axisY + 8, MUTED, 1);
+      dashLine(ctx, lens.x + fPx, axisY - 8, lens.x + fPx, axisY + 8, MUTED, 1);
+      label(ctx, 'F', lens.x - fPx, axisY + 18, MUTED, 10, 'center');
+      label(ctx, 'F′', lens.x + fPx, axisY + 18, MUTED, 10, 'center');
+      if (!aligned || !Number.isFinite(image.v)) {
+        label(ctx, L(lang, '对齐光轴后显示点像光路', 'align axis to show point-image rays'), lens.x, axisY - 36, RAY, 11, 'center');
+        return;
+      }
+      for (const ap of apertures) {
+        const hitY = axisY + ap;
+        if (Math.abs(ap) > 30) continue;
+        arrow(ctx, obj.x, obj.y, lens.x, hitY, RAY, ap === 0 ? 2 : 1.3);
+        if (image.kind === 'real') {
+          arrow(ctx, lens.x, hitY, ix, iy, RAY2, ap === 0 ? 2 : 1.3);
+        } else {
+          // Real outgoing diverges; dashed backward through the virtual image.
+          const alphaIn = (hitY - obj.y) / (lens.x - obj.x || prop);
+          const hCm = (hitY - axisY) / PX_PER_CM;
+          const { alphaOut } = thinLensRay({ h: hCm, alpha: alphaIn, f: fCm, prop });
+          const end = advanceSlope(lens.x, hitY, alphaOut, prop, 100);
+          arrow(ctx, lens.x, hitY, end.x, end.y, RAY2, ap === 0 ? 2 : 1.3);
+          dashLine(ctx, lens.x, hitY, ix, iy, GHOST, 1.1);
+        }
+      }
+      ctx.save();
+      ctx.fillStyle = SEC;
+      ctx.beginPath();
+      ctx.arc(ix, iy, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      label(ctx, L(lang, image.kind === 'real' ? '实像点' : '虚像点', image.kind === 'real' ? 'real image' : 'virtual image'), ix, iy - 12, SEC, 10, 'center');
+      if (live) label(ctx, '1/u + 1/v = 1/f', lens.x, axisY + 44, SEC, 11, 'center');
+    },
+  };
+}
+
 function sceneConvexLens(items, lang) {
   const lens = one(items, 'convexLens');
-  const obj = one(items, 'candle') || one(items, 'pointSource');
+  const obj = one(items, 'candle');
   if (!lens || !obj) return null;
   const screen = one(items, 'screen');
   const rail = one(items, 'opticalRail');
@@ -771,7 +920,7 @@ function sceneConvexLens(items, lang) {
   if (Number.isFinite(image.v)) {
     const side = Math.sign(lens.x - obj.x || 1);
     scene.ghost = {
-      equip: obj.equip === 'pointSource' ? 'pointSource' : 'candle',
+      equip: 'candle',
       x: lens.x + side * image.v * PX_PER_CM,
       y: obj.y,
       inverted: image.orient === 'inverted',
@@ -848,20 +997,19 @@ function sceneParallelDiverge(items, lang) {
         label(ctx, L(lang, '对准光轴后再看发散', 'align to axis, then diverge'), lens.x, axisY - 36, RAY, 11, 'center');
         return;
       }
-      const side = fromLeft ? 1 : -1;
+      const prop = fromLeft ? 1 : -1;
+      const aim = prop > 0 ? 0 : 180;
       const offs = [-14, 0, 14];
       for (const off of offs) {
-        const y0 = axisY + off;
-        arrow(ctx, src.x + 18 * side, y0, lens.x, y0, RAY, off === 0 ? 2.2 : 1.5);
-        // Outgoing diverges; α′ = −h/f with f < 0 ⇒ away from axis.
-        const hCm = off / PX_PER_CM;
-        const { alphaOut } = thinLensRay({ h: hCm, alpha: 0, f: fCm });
-        const outLen = 110;
-        const x2 = lens.x + side * outLen;
-        const y2 = y0 + alphaOut * outLen * side;
-        arrow(ctx, lens.x, y0, x2, y2, RAY2, off === 0 ? 2.2 : 1.5);
-        // Backward extension through F.
-        if (off !== 0) dashLine(ctx, lens.x, y0, focusX, axisY, GHOST, 1.1);
+        const o = parallelOrigin({ x: src.x, y: axisY, angle: aim }, off);
+        arrow(ctx, o.x, o.y, lens.x, o.y, RAY, off === 0 ? 2.2 : 1.5);
+        // α′_lab = α − (h/f)·prop; horizontal incident ⇒ α = 0.
+        const hCm = (o.y - axisY) / PX_PER_CM;
+        const { alphaOut } = thinLensRay({ h: hCm, alpha: 0, f: fCm, prop });
+        const end = advanceSlope(lens.x, o.y, alphaOut, prop, 110);
+        arrow(ctx, lens.x, o.y, end.x, end.y, RAY2, off === 0 ? 2.2 : 1.5);
+        // Backward extension through the virtual focus F on the incident side.
+        if (off !== 0) dashLine(ctx, lens.x, o.y, focusX, axisY, GHOST, 1.1);
       }
       ctx.save();
       ctx.fillStyle = SEC;
@@ -878,7 +1026,7 @@ function sceneParallelDiverge(items, lang) {
   };
 }
 
-/** Single laser through a thin lens (convex or concave) via α′ = α − h/f. */
+/** Single laser through a thin lens (convex or concave) via α′_lab = α − (h/f)·prop. */
 function sceneLaserLens(items, lang, kind) {
   const lens = one(items, kind === 'concave' ? 'concaveLens' : 'convexLens');
   const laser = one(items, 'laserPen');
@@ -890,19 +1038,18 @@ function sceneLaserLens(items, lang, kind) {
   const fCm = kind === 'concave' ? -12 : 12;
   const fPx = Math.abs(fCm) * PX_PER_CM;
   const ang = Number(laser.props?.angle) || 0;
+  const aperture = sourceAperture({ x: laser.x, y: laser.y, angle: ang });
   const { dx, dy } = rayDir(ang);
   if (Math.abs(dx) < 1e-6) return null;
-  const t = (lens.x - laser.x) / dx;
+  const prop = dx >= 0 ? 1 : -1;
+  const t = (lens.x - aperture.x) / dx;
   if (t <= 0) return null;
-  const hitY = laser.y + dy * t;
+  const hitY = aperture.y + dy * t;
   const hPx = hitY - axisY;
   const hCm = hPx / PX_PER_CM;
-  const alphaIn = dy / dx; // slope
-  const { alphaOut } = thinLensRay({ h: hCm, alpha: alphaIn, f: fCm });
-  const outLen = 130;
-  const side = Math.sign(dx) || 1;
-  const x2 = lens.x + side * outLen;
-  const y2 = hitY + alphaOut * outLen * side;
+  const alphaIn = dy / dx; // lab slope
+  const { alphaOut } = thinLensRay({ h: hCm, alpha: alphaIn, f: fCm, prop });
+  const end = advanceSlope(lens.x, hitY, alphaOut, prop, 130);
   const onLens = Math.abs(hPx) <= 32;
   const aligned = Math.abs(laser.y - axisY) <= 40;
   return {
@@ -918,7 +1065,7 @@ function sceneLaserLens(items, lang, kind) {
       ro('h', '入射高度 h', `${hCm.toFixed(1)} cm`),
       ro('α', '入射斜率 α', alphaIn.toFixed(3)),
       ro('α′', '出射斜率 α′', alphaOut.toFixed(3)),
-      ro('Law', '定律', L(lang, '薄透镜：α′ = α − h/f', 'thin lens: α′ = α − h/f')),
+      ro('Law', '定律', L(lang, '薄透镜：α′ = α − (h/f)·prop', 'thin lens: α′ = α − (h/f)·prop')),
       ...(onLens ? [] : [ro('Hit', '入射', L(lang, '光束未打在镜片上', 'beam misses the lens'))]),
     ],
     draw(ctx, live) {
@@ -927,16 +1074,16 @@ function sceneLaserLens(items, lang, kind) {
       dashLine(ctx, lens.x + fPx, axisY - 8, lens.x + fPx, axisY + 8, MUTED, 1);
       label(ctx, 'F', lens.x - fPx, axisY + 18, MUTED, 10, 'center');
       label(ctx, 'F′', lens.x + fPx, axisY + 18, MUTED, 10, 'center');
-      arrow(ctx, laser.x, laser.y, lens.x, hitY, RAY, 2.2);
-      if (onLens) arrow(ctx, lens.x, hitY, x2, y2, RAY2, 2.2);
-      if (live) label(ctx, 'α′ = α − h/f', lens.x, axisY + 44, SEC, 11, 'center');
+      arrow(ctx, aperture.x, aperture.y, lens.x, hitY, RAY, 2.2);
+      if (onLens) arrow(ctx, lens.x, hitY, end.x, end.y, RAY2, 2.2);
+      if (live) label(ctx, 'α′ = α − (h/f)·prop', lens.x, axisY + 44, SEC, 11, 'center');
     },
   };
 }
 
 function sceneConcaveLens(items, lang) {
   const lens = one(items, 'concaveLens');
-  const obj = one(items, 'candle') || one(items, 'pointSource');
+  const obj = one(items, 'candle');
   if (!lens || !obj) return null;
   const rail = one(items, 'opticalRail');
   const axisY = rail ? rail.y : lens.y;
@@ -1006,13 +1153,14 @@ function sceneConcaveLens(items, lang) {
       }
       if (!Number.isFinite(image.v)) return;
       const tip = obj.y - 18;
+      const prop = obj.x <= lens.x ? 1 : -1;
       // (1) Parallel → diverges; backward through near-side F.
       arrow(ctx, obj.x, tip, lens.x, tip, RAY, 1.6);
       {
         const hCm = (tip - axisY) / PX_PER_CM;
-        const { alphaOut } = thinLensRay({ h: hCm, alpha: 0, f });
-        const outLen = 100;
-        arrow(ctx, lens.x, tip, lens.x + side * outLen, tip + alphaOut * outLen * side, RAY2, 1.5);
+        const { alphaOut } = thinLensRay({ h: hCm, alpha: 0, f, prop });
+        const end = advanceSlope(lens.x, tip, alphaOut, prop, 100);
+        arrow(ctx, lens.x, tip, end.x, end.y, RAY2, 1.5);
         dashLine(ctx, lens.x, tip, lens.x - side * fPx, axisY, GHOST, 1.2);
       }
       // (2) Through optical centre → undeviated (extend back to virtual image).
@@ -2020,10 +2168,16 @@ function inferOneScene(items, lang, probes) {
   if (one(items, 'concaveLens') && one(items, 'parallelSource') && !candles.length && !one(items, 'pointSource')) {
     return sceneParallelDiverge(items, lang);
   }
-  if (one(items, 'convexLens') && (candles.length || one(items, 'pointSource'))) {
+  if (one(items, 'convexLens') && one(items, 'pointSource') && !candles.length) {
+    return scenePointLens(items, lang, 12);
+  }
+  if (one(items, 'concaveLens') && one(items, 'pointSource') && !candles.length) {
+    return scenePointLens(items, lang, -12);
+  }
+  if (one(items, 'convexLens') && candles.length) {
     return sceneConvexLens(items, lang);
   }
-  if (one(items, 'concaveLens') && (candles.length || one(items, 'pointSource'))) {
+  if (one(items, 'concaveLens') && candles.length) {
     return sceneConcaveLens(items, lang);
   }
   if (one(items, 'concaveLens') && one(items, 'laserPen')) {

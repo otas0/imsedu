@@ -100,15 +100,21 @@ export function thinLens(p) {
 }
 
 /**
- * Paraxial thin-lens ray: α′ = α − h/f (light left→right, f signed).
- * h = height above the axis at the lens; α = slope ≈ tan θ (rad).
+ * Paraxial thin-lens ray in lab coordinates (y up the page is negative screen Δy
+ * only if the caller measures h that way — here h is “above the optical axis”).
+ *
+ * α = dy/dx (lab slope). prop = +1 when light travels +x, −1 when −x.
+ * In the propagation frame α_prop = α/prop and α′_prop = α_prop − h/f, so
+ * α′_lab = α − (h/f)·prop.
  */
 export function thinLensRay(p) {
   const fRaw = Number(p.f);
   const f = Number.isFinite(fRaw) && Math.abs(fRaw) >= 1e-8 ? fRaw : 1e-6;
   const h = Number(p.h) || 0;
   const alpha = Number(p.alpha) || 0;
-  return { h, alpha, f, alphaOut: alpha - h / f };
+  const prop = p.prop < 0 ? -1 : 1;
+  const alphaOut = alpha - (h / f) * prop;
+  return { h, alpha, f, prop, alphaOut };
 }
 
 /** Geometric blur of a real image when the screen is not at v. Aperture is the lens opening (cm). */

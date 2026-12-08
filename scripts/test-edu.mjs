@@ -49,8 +49,10 @@ const diverge = thinLens({ u: 24, f: -12, h: 6 });
 near(diverge.v, -8, 1e-9, 'diverging lens v');
 assert(diverge.kind === 'virtual' && diverge.orient === 'erect' && diverge.size === 'diminished', 'diverging image nature');
 assert(diverge.m > 0 && diverge.m < 1, 'diverging m erect diminished');
-near(thinLensRay({ h: 2, alpha: 0, f: 12 }).alphaOut, -2 / 12, 1e-9, 'convex bends toward axis');
-near(thinLensRay({ h: 2, alpha: 0, f: -12 }).alphaOut, 2 / 12, 1e-9, 'concave bends away from axis');
+near(thinLensRay({ h: 2, alpha: 0, f: 12, prop: 1 }).alphaOut, -2 / 12, 1e-9, 'convex bends toward axis (+x)');
+near(thinLensRay({ h: 2, alpha: 0, f: -12, prop: 1 }).alphaOut, 2 / 12, 1e-9, 'concave bends away from axis (+x)');
+near(thinLensRay({ h: 2, alpha: 0, f: -12, prop: -1 }).alphaOut, -2 / 12, 1e-9, 'concave from the right uses prop sign');
+near(thinLensRay({ h: 2, alpha: 0, f: 12, prop: -1 }).alphaOut, 2 / 12, 1e-9, 'convex from the right uses prop sign');
 
 const ray = snell({ theta: 30, n1: 1, n2: 1.5 });
 near(ray.theta2, (Math.asin(0.5 / 1.5) * 180) / Math.PI, 1e-9, 'snell');
@@ -837,14 +839,27 @@ assert(appJs.includes("t(lang, experimentExpand ? 'experimentCollapse' : 'experi
     { id: 'cc2', equip: 'concaveLens', x: 340, y: 200 },
   ];
   const ptConc = inferScene(free.items, 'zh');
-  assert(ptConc?.kind === 'vision' && ptConc.ghost?.virtual, 'point + concave → virtual image');
+  assert(ptConc?.kind === 'vision' && ptConc.ghost?.virtual && ptConc.ghost?.equip === 'pointSource', 'point + concave → virtual point image');
   assert(ptConc.readout.some((r) => Number(String(r.value).replace(' cm', '')) < 0 && /v|像距/.test(`${r.en}${r.zh}`)), 'concave image distance is negative');
+  free.items = [
+    { id: 'pt2', equip: 'pointSource', x: 200, y: 200, props: { angle: 0 } },
+    { id: 'cv', equip: 'convexLens', x: 340, y: 200 },
+  ];
+  const ptConv = inferScene(free.items, 'zh');
+  assert(ptConv?.kind === 'convex-lens' && /点光源|Point/.test(`${ptConv.title?.zh}${ptConv.title?.en}`), 'point + convex → point-image scene (not candle tip)');
   free.items = [
     { id: 'las', equip: 'laserPen', x: 200, y: 190, props: { angle: 5 } },
     { id: 'cc3', equip: 'concaveLens', x: 340, y: 200 },
   ];
   const lasConc = inferScene(free.items, 'zh');
-  assert(lasConc?.kind === 'vision' && /α′|alpha/i.test(JSON.stringify(lasConc.readout)), 'laser + concave uses α′ = α − h/f');
+  assert(lasConc?.kind === 'vision' && /prop|α′|alpha/i.test(JSON.stringify(lasConc.readout)), 'laser + concave uses α′ with prop');
+  // Laser from the right must still bend away for concave (prop = −1).
+  free.items = [
+    { id: 'lasR', equip: 'laserPen', x: 480, y: 190, props: { angle: 180 } },
+    { id: 'ccR', equip: 'concaveLens', x: 340, y: 200 },
+  ];
+  const lasRight = inferScene(free.items, 'zh');
+  assert(lasRight?.kind === 'vision' && lasRight.placementOk, 'laser from the right through concave still builds a scene');
   free.items = [
     { id: 'c', equip: 'candle', x: 200, y: 200 },
     { id: 'cc4', equip: 'concaveLens', x: 340, y: 200 },
